@@ -37,7 +37,6 @@ const QUOTES = [
 ];
 
 let quoteIdx = 0;
-let pendingExtraction = null;
 
 function impBadgeClass(imp) {
   if (imp === "High") return "badge-high";
@@ -998,60 +997,20 @@ function renderModuleTopicsView(root, ctx, subjectId, moduleId) {
 }
 
 /* ============================================================================
-   3. MY STUDY MATERIALS (PDF LIBRARY + EXTRA UPLOAD)
+   3. MY STUDY MATERIALS (CLEAN: ONLY "+ UPLOAD PDF" AT TOP + SAVED PDFs LIST)
    ============================================================================ */
 function renderMaterialsView(root, ctx) {
-  const { profile, state, esc, mutateState, showToast, navigate, openCreateGoalModal } = ctx;
+  const { profile, state, esc, mutateState, showToast, openModal, closeModal } = ctx;
   const materials = state.materials || [];
-  const subjects = state.subjects || [];
 
   root.innerHTML = `
     <section class="page-header">
       <div class="page-title-group">
         <h2>Study Materials</h2>
-        <p>Your uploaded Syllabus PDFs, Question Bank PDFs, and reference study PDFs.</p>
+        <p>Your saved Syllabus, Question Bank, and study PDFs.</p>
       </div>
-      <button type="button" class="btn btn-primary" id="matAutoCreateBtn">+ Upload PDF &amp; Auto-Create Goal</button>
+      <button type="button" class="btn btn-primary" id="openUploadPdfModalBtn">+ Upload a PDF</button>
     </section>
-
-    <section class="card" style="margin-bottom: 22px;">
-      <div class="card-header">
-        <h3 class="card-title">Upload &amp; Extract Another PDF</h3>
-        <span class="badge badge-purple">PDF Parsing + AI</span>
-      </div>
-
-      <form id="uploadMaterialForm">
-        <div class="form-grid">
-          <div class="form-group">
-            <label for="matDocType">Document Type *</label>
-            <select id="matDocType" class="select-control">
-              <option value="syllabus">Syllabus PDF</option>
-              <option value="question_bank">Question Bank PDF</option>
-              <option value="study_material">Other Study Material PDF</option>
-            </select>
-          </div>
-
-          <div class="form-group">
-            <label for="matTargetSubject">Target Goal (Subject)</label>
-            <select id="matTargetSubject" class="select-control">
-              <option value="__new__">Auto-Create New Goal (Subject)</option>
-              ${subjects.map((s) => `<option value="${esc(s.id)}">Attach to: ${esc(s.name)}</option>`).join("")}
-            </select>
-          </div>
-        </div>
-
-        <div class="upload-box" style="margin-bottom: 14px;">
-          <input type="file" id="matFileInput" accept=".pdf,application/pdf" class="input-control" style="max-width: 420px; margin: 0 auto 10px;" required />
-          <p style="font-size: 0.8rem; color: var(--text-secondary);">
-            Automatically extracts Goal (Subject) → Module Tasks → Topics and Question Bank questions.
-          </p>
-        </div>
-
-        <button type="submit" class="btn btn-primary" id="analyzePdfBtn">Upload &amp; Extract</button>
-      </form>
-    </section>
-
-    ${pendingExtraction ? renderExtractionReviewHTML(pendingExtraction, subjects, esc) : ""}
 
     <section class="card">
       <div class="card-header">
@@ -1059,9 +1018,10 @@ function renderMaterialsView(root, ctx) {
       </div>
       ${
         materials.length === 0
-          ? `<div class="empty-state" style="padding: 24px;">
+          ? `<div class="empty-state" style="padding: 28px;">
               <h4>No PDFs uploaded yet</h4>
-              <p style="margin-bottom: 0;">Upload a syllabus or question bank PDF above to save and auto-organize it.</p>
+              <p style="margin-bottom: 14px;">Click <strong>+ Upload a PDF</strong> at the top to store your syllabus or study PDFs here.</p>
+              <button type="button" class="btn btn-primary btn-sm" id="emptyUploadPdfBtn">+ Upload a PDF</button>
             </div>`
           : `<div class="compact-list">
               ${materials
@@ -1069,10 +1029,10 @@ function renderMaterialsView(root, ctx) {
                   (m) => `
                   <div class="compact-item">
                     <div>
-                      <div style="font-weight: 700; font-size: 0.9rem;">${esc(m.filename)}</div>
-                      <div style="font-size: 0.78rem; color: var(--text-secondary);">
-                        <span class="badge badge-blue">${esc(m.docTypeLabel)}</span>
-                        <span>${esc(m.subjectName || "Extracted")} • ${esc(formatDisplayDate(m.uploadedAt))}</span>
+                      <div style="font-weight: 700; font-size: 0.92rem;">${esc(m.filename)}</div>
+                      <div style="font-size: 0.78rem; color: var(--text-secondary); margin-top: 2px;">
+                        ${m.subjectName ? `<span class="badge badge-blue">${esc(m.subjectName)}</span> ` : ""}
+                        <span>${esc(formatDisplayDate(m.uploadedAt))}</span>
                       </div>
                     </div>
                     <div style="display: flex; gap: 8px;">
@@ -1087,70 +1047,69 @@ function renderMaterialsView(root, ctx) {
     </section>
   `;
 
-  document.getElementById("matAutoCreateBtn")?.addEventListener("click", () => openCreateGoalModal());
+  function openSimpleUploadModal() {
+    openModal(`
+      <div class="modal-header">
+        <h3>Upload a PDF</h3>
+        <button type="button" class="icon-btn" id="mClose">✕</button>
+      </div>
+      <form id="simplePdfUploadForm">
+        <div class="form-group">
+          <label for="simplePdfFile">Choose PDF File *</label>
+          <input type="file" id="simplePdfFile" accept=".pdf,application/pdf" class="input-control" required />
+        </div>
+        <div class="form-group">
+          <label for="simplePdfSubject">Subject / Label (Optional)</label>
+          <input type="text" id="simplePdfSubject" class="input-control" placeholder="e.g., DAA, DBMS, Environmental Science" />
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" id="mCancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="simplePdfSaveBtn">Upload PDF</button>
+        </div>
+      </form>
+    `);
 
-  document.getElementById("uploadMaterialForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const file = document.getElementById("matFileInput").files[0];
-    if (!file) {
-      showToast("Please choose a PDF file first.", "warning");
-      return;
-    }
-
-    const docType = document.getElementById("matDocType").value;
-    const targetSubjectId = document.getElementById("matTargetSubject").value;
-    const btn = document.getElementById("analyzePdfBtn");
-    btn.disabled = true;
-    btn.textContent = "Extracting...";
-
-    try {
-      const parsedPdf = await extractPdfContent(file);
-      const extracted = await extractSyllabusViaBackend({
-        text: parsedPdf.text,
-        filename: file.name,
-        docType,
-        pageImages: parsedPdf.pageImages
-      });
-
-      const docTypeLabel =
-        docType === "syllabus" ? "Syllabus PDF" : docType === "question_bank" ? "Question Bank PDF" : "Study Material PDF";
-
-      const matMeta = await storeMaterialFile(
-        profile.uid,
-        {
-          id: uid("mat"),
-          filename: file.name,
-          docType,
-          docTypeLabel,
-          subjectName: extracted.subject,
-          uploadedAt: getTodayISO()
-        },
-        file
-      );
-
-      await mutateState((s) => {
-        s.materials.unshift(matMeta);
-      });
-
-      pendingExtraction = {
-        ...extracted,
-        docType,
-        targetSubjectId,
-        materialId: matMeta.id
-      };
-
-      showToast("PDF analyzed! Confirm below to save.", "info");
-      ctx.rerender();
-    } catch (err) {
-      showToast(err.message || "PDF analysis failed.", "warning");
-      btn.disabled = false;
-      btn.textContent = "Upload & Extract";
-    }
-  });
-
-  if (pendingExtraction) {
-    wireExtractionReviewEvents(root, ctx, navigate);
+    document.getElementById("mClose").onclick = closeModal;
+    document.getElementById("mCancel").onclick = closeModal;
+    document.getElementById("simplePdfUploadForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const file = document.getElementById("simplePdfFile").files[0];
+      if (!file) {
+        showToast("Please select a PDF file.", "warning");
+        return;
+      }
+      const btn = document.getElementById("simplePdfSaveBtn");
+      btn.disabled = true;
+      btn.textContent = "Uploading...";
+      try {
+        const label = document.getElementById("simplePdfSubject").value.trim();
+        const matMeta = await storeMaterialFile(
+          profile.uid,
+          {
+            id: uid("mat"),
+            filename: file.name,
+            docType: "pdf",
+            docTypeLabel: "PDF",
+            subjectName: label,
+            uploadedAt: getTodayISO()
+          },
+          file
+        );
+        await mutateState((s) => {
+          s.materials.unshift(matMeta);
+        });
+        closeModal();
+        showToast("PDF saved to Study Materials!");
+      } catch (err) {
+        showToast(err.message || "Could not upload PDF.", "warning");
+        btn.disabled = false;
+        btn.textContent = "Upload PDF";
+      }
+    };
   }
+
+  document.getElementById("openUploadPdfModalBtn")?.addEventListener("click", openSimpleUploadModal);
+  document.getElementById("emptyUploadPdfBtn")?.addEventListener("click", openSimpleUploadModal);
 
   root.querySelectorAll("[data-open-mat]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -1169,223 +1128,8 @@ function renderMaterialsView(root, ctx) {
       await mutateState((s) => {
         s.materials = s.materials.filter((x) => x.id !== m.id);
       });
-      showToast("Study material deleted.", "warning");
+      showToast("PDF deleted.", "warning");
     });
-  });
-}
-
-function renderExtractionReviewHTML(ext, subjects, esc) {
-  return `
-    <section class="card" style="margin-bottom: 22px; border: 1.5px solid var(--purple-mid);">
-      <div class="card-header">
-        <div>
-          <h3 class="card-title">Review Extracted Goal &amp; Module Tasks</h3>
-          <p style="font-size: 0.82rem; color: var(--text-secondary); margin-top: 2px;">${esc(ext.notice || "Review before saving.")}</p>
-        </div>
-        <button type="button" class="btn btn-secondary btn-sm" id="discardExtBtn">Discard</button>
-      </div>
-
-      <div class="form-grid">
-        <div class="form-group">
-          <label>Goal (Subject) Name</label>
-          <input type="text" id="revSubjName" class="input-control" value="${esc(ext.subject || "")}" />
-        </div>
-        <div class="form-group">
-          <label>Save Mode</label>
-          <select id="revSaveTarget" class="select-control">
-            <option value="__new__" ${ext.targetSubjectId === "__new__" ? "selected" : ""}>Create New Goal</option>
-            ${subjects.map((s) => `<option value="${esc(s.id)}" ${ext.targetSubjectId === s.id ? "selected" : ""}>Merge into: ${esc(s.name)}</option>`).join("")}
-          </select>
-        </div>
-      </div>
-
-      <div id="revModulesContainer">
-        ${(ext.modules || [])
-          .map(
-            (m, mi) => `
-          <div class="review-module-box">
-            <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 10px;">
-              <input type="text" class="input-control" data-rev-mod="${mi}" value="${esc(m.name)}" style="font-weight: 700;" />
-              <button type="button" class="btn btn-danger btn-sm" data-del-rev-mod="${mi}">Remove</button>
-            </div>
-            <div style="display: flex; flex-direction: column; gap: 6px;">
-              ${(m.topics || [])
-                .map(
-                  (t, ti) => `
-                <div style="display: flex; gap: 8px; align-items: center;">
-                  <input type="text" class="input-control" data-rev-topic="${mi}|${ti}" value="${esc(t.name)}" />
-                  <select class="compact-select" data-rev-imp="${mi}|${ti}">
-                    <option value="High" ${t.importance === "High" ? "selected" : ""}>High</option>
-                    <option value="Medium" ${t.importance === "Medium" ? "selected" : ""}>Medium</option>
-                    <option value="Low" ${t.importance === "Low" ? "selected" : ""}>Low</option>
-                  </select>
-                  <button type="button" class="icon-btn delete" data-del-rev-topic="${mi}|${ti}">✕</button>
-                </div>`
-                )
-                .join("")}
-            </div>
-            <button type="button" class="btn btn-secondary btn-sm" style="margin-top: 8px;" data-add-rev-topic="${mi}">+ Add Topic</button>
-          </div>`
-          )
-          .join("")}
-      </div>
-
-      <div style="display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 16px;">
-        <button type="button" class="btn btn-secondary" id="addRevModuleBtn">+ Add Module Task</button>
-        <button type="button" class="btn btn-primary" id="confirmSaveExtBtn">Confirm &amp; Save Goal</button>
-      </div>
-    </section>
-  `;
-}
-
-function wireExtractionReviewEvents(root, ctx, navigate) {
-  const { mutateState, showToast } = ctx;
-
-  const syncInputsToPending = () => {
-    pendingExtraction.subject = document.getElementById("revSubjName")?.value.trim() || pendingExtraction.subject;
-    pendingExtraction.targetSubjectId = document.getElementById("revSaveTarget")?.value || "__new__";
-    root.querySelectorAll("[data-rev-mod]").forEach((inp) => {
-      const mi = Number(inp.dataset.revMod);
-      if (pendingExtraction.modules[mi]) pendingExtraction.modules[mi].name = inp.value;
-    });
-    root.querySelectorAll("[data-rev-topic]").forEach((inp) => {
-      const [mi, ti] = inp.dataset.revTopic.split("|").map(Number);
-      if (pendingExtraction.modules[mi]?.topics[ti]) pendingExtraction.modules[mi].topics[ti].name = inp.value;
-    });
-    root.querySelectorAll("[data-rev-imp]").forEach((sel) => {
-      const [mi, ti] = sel.dataset.revImp.split("|").map(Number);
-      if (pendingExtraction.modules[mi]?.topics[ti]) pendingExtraction.modules[mi].topics[ti].importance = sel.value;
-    });
-  };
-
-  document.getElementById("discardExtBtn")?.addEventListener("click", () => {
-    pendingExtraction = null;
-    ctx.rerender();
-  });
-
-  document.getElementById("addRevModuleBtn")?.addEventListener("click", () => {
-    syncInputsToPending();
-    pendingExtraction.modules.push({
-      name: `Module ${pendingExtraction.modules.length + 1}: New Module`,
-      rawExcerpt: "",
-      topics: [{ name: "New Topic", subtopics: [], importance: "Medium", syllabusContext: "" }]
-    });
-    ctx.rerender();
-  });
-
-  root.querySelectorAll("[data-del-rev-mod]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      syncInputsToPending();
-      pendingExtraction.modules.splice(Number(btn.dataset.delRevMod), 1);
-      ctx.rerender();
-    });
-  });
-
-  root.querySelectorAll("[data-add-rev-topic]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      syncInputsToPending();
-      const mi = Number(btn.dataset.addRevTopic);
-      pendingExtraction.modules[mi].topics.push({
-        name: "New Topic",
-        subtopics: [],
-        importance: "Medium",
-        syllabusContext: ""
-      });
-      ctx.rerender();
-    });
-  });
-
-  root.querySelectorAll("[data-del-rev-topic]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      syncInputsToPending();
-      const [mi, ti] = btn.dataset.delRevTopic.split("|").map(Number);
-      pendingExtraction.modules[mi].topics.splice(ti, 1);
-      ctx.rerender();
-    });
-  });
-
-  document.getElementById("confirmSaveExtBtn")?.addEventListener("click", async () => {
-    syncInputsToPending();
-    const replaceSample = document.getElementById("replaceSampleChk")?.checked;
-    const subjTitle = pendingExtraction.subject || "Uploaded Goal";
-    const targetId = pendingExtraction.targetSubjectId;
-
-    const preparedModules = (pendingExtraction.modules || [])
-      .filter((m) => m.name && m.name.trim())
-      .map((m) => ({
-        id: uid("mod"),
-        name: m.name.trim(),
-        rawExcerpt: m.rawExcerpt || "",
-        topics: (m.topics || [])
-          .filter((t) => t.name && t.name.trim())
-          .slice(0, 20)
-          .map((t) => ({
-            id: uid("top"),
-            name: t.name.trim(),
-            subtopics: t.subtopics || [],
-            importance: t.importance || "Medium",
-            status: "Not Started",
-            completedAt: null,
-            syllabusContext: t.syllabusContext || "",
-            notes: "",
-            reminderDate: ""
-          }))
-      }));
-
-    let savedSubjId = targetId;
-
-    await mutateState((s) => {
-      if (replaceSample && s.isSampleData) {
-        s.subjects = s.subjects.filter((x) => !x.isSample);
-        s.questions = s.questions.filter((q) => !q.id.startsWith("q_sample_"));
-        s.isSampleData = false;
-      }
-
-      let existingSubj = targetId !== "__new__" ? s.subjects.find((x) => x.id === targetId) : null;
-      if (existingSubj) {
-        preparedModules.forEach((pm) => {
-          const sameMod = existingSubj.modules.find((em) => em.name.toLowerCase() === pm.name.toLowerCase());
-          if (sameMod) {
-            pm.topics.forEach((pt) => {
-              if (!sameMod.topics.some((et) => et.name.toLowerCase() === pt.name.toLowerCase())) {
-                sameMod.topics.push(pt);
-              }
-            });
-          } else {
-            existingSubj.modules.push(pm);
-          }
-        });
-        savedSubjId = existingSubj.id;
-      } else {
-        savedSubjId = uid("subj");
-        s.subjects.unshift({
-          id: savedSubjId,
-          name: subjTitle,
-          code: pendingExtraction.courseCode || "PDF Goal",
-          createdAt: getTodayISO(),
-          modules: preparedModules
-        });
-      }
-
-      const targetSubjObj = s.subjects.find((x) => x.id === savedSubjId);
-      (pendingExtraction.questions || []).forEach((q) => {
-        const matchedMod = targetSubjObj?.modules.find(
-          (m) => m.name.toLowerCase().includes((q.moduleName || "").toLowerCase().slice(0, 10))
-        );
-        s.questions.push({
-          id: uid("q"),
-          subjectId: savedSubjId,
-          moduleId: matchedMod?.id || targetSubjObj?.modules[0]?.id || "",
-          topicName: q.topicName || "General",
-          question: q.question,
-          marks: q.marks || "5M"
-        });
-      });
-    });
-
-    pendingExtraction = null;
-    showToast("Goal, Module Tasks & Topics saved!");
-    navigate(`subjects/${savedSubjId}`);
   });
 }
 
