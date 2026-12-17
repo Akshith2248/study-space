@@ -16,6 +16,7 @@ window.StudySpace.ViewsAcademic = (() => {
     getSubjectStats,
     getTodayISO,
     openMaterialFile,
+    getMaterialFileBlob,
     removeMaterialFile,
     storeMaterialFile,
     uid
@@ -157,8 +158,10 @@ function renderDashboardView(root, ctx) {
 function openCreateGoalModal(ctx) {
   const { profile, state, esc, openModal, closeModal, mutateState, showToast, navigate } = ctx;
   const subjects = state.subjects || [];
+  const savedMaterials = state.materials || [];
   let modalExtraction = null;
   let manualModules = [];
+  let pdfSourceMode = "device";
 
   openModal(`
     <div class="modal-header">
@@ -194,8 +197,33 @@ function openCreateGoalModal(ctx) {
         </div>
       </div>
 
-      <div class="upload-box" style="padding: 16px; margin-bottom: 12px;">
-        <input type="file" id="cgPdfFile" accept=".pdf,application/pdf" class="input-control" />
+      <div class="form-group">
+        <label>PDF Source</label>
+        <div class="auth-tabs" style="margin-bottom: 10px;">
+          <button type="button" class="auth-tab active" id="cgSrcDeviceBtn">Choose from Files</button>
+          <button type="button" class="auth-tab" id="cgSrcSavedBtn">Select from Study Materials (${savedMaterials.length})</button>
+        </div>
+
+        <div id="cgDeviceBox" class="upload-box" style="padding: 14px;">
+          <input type="file" id="cgPdfFile" accept=".pdf,application/pdf" class="input-control" />
+        </div>
+
+        <div id="cgSavedBox" style="display: none;">
+          ${
+            savedMaterials.length === 0
+              ? `<div style="padding: 12px; border-radius: 10px; background: var(--bg-subtle); border: 1px solid var(--border-light); font-size: 0.82rem; color: var(--text-secondary);">
+                  No PDFs saved in Study Materials yet. Switch to <strong>Choose from Files</strong> or upload one in Study Materials first.
+                </div>`
+              : `<select id="cgSavedMaterialSelect" class="select-control">
+                  ${savedMaterials
+                    .map(
+                      (m) =>
+                        `<option value="${esc(m.id)}">${esc(m.filename)}${m.subjectName ? ` (${esc(m.subjectName)})` : ""}</option>`
+                    )
+                    .join("")}
+                </select>`
+          }
+        </div>
       </div>
 
       <div id="cgPdfPreviewArea"></div>
@@ -256,6 +284,27 @@ function openCreateGoalModal(ctx) {
     tabPdf.classList.remove("active");
     manPane.style.display = "block";
     pdfPane.style.display = "none";
+  };
+
+  const srcDeviceBtn = document.getElementById("cgSrcDeviceBtn");
+  const srcSavedBtn = document.getElementById("cgSrcSavedBtn");
+  const deviceBox = document.getElementById("cgDeviceBox");
+  const savedBox = document.getElementById("cgSavedBox");
+
+  srcDeviceBtn.onclick = () => {
+    pdfSourceMode = "device";
+    srcDeviceBtn.classList.add("active");
+    srcSavedBtn.classList.remove("active");
+    deviceBox.style.display = "block";
+    savedBox.style.display = "none";
+  };
+
+  srcSavedBtn.onclick = () => {
+    pdfSourceMode = "saved";
+    srcSavedBtn.classList.add("active");
+    srcDeviceBtn.classList.remove("active");
+    savedBox.style.display = "block";
+    deviceBox.style.display = "none";
   };
 
   // Manual Module List Helpers
@@ -407,42 +456,77 @@ function openCreateGoalModal(ctx) {
       return;
     }
 
-    // Step 1: Parse PDF & call backend AI extraction
-    const file = document.getElementById("cgPdfFile").files[0];
-    if (!file) {
-      showToast("Please select a PDF file first.", "warning");
-      return;
+    // Step 1: Resolve PDF from Device Files OR Saved Study Materials
+    const docType = document.getElementById("cgPdfType").value;
+    let pdfBlob = null;
+    let pdfFilename = "document.pdf";
+    let isFromSavedMaterials = false;
+
+    if (pdfSourceMode === "saved") {
+      const selectedId = document.getElementById("cgSavedMaterialSelect")?.value;
+      const mat = savedMaterials.find((m) => m.id === selectedId);
+      if (!mat) {
+        showToast("Please select a saved PDF from Study Materials.", "warning");
+        return;
+      }
+      analyzeBtn.disabled = true;
+      analyzeBtn.textContent = "Loading Saved PDF...";
+      try {
+        pdfBlob = await getMaterialFileBlob(mat);
+      } catch (err) {
+        showToast(err.message || "Could not load saved PDF.", "warning");
+        analyzeBtn.disabled = false;
+        analyzeBtn.textContent = "Analyze PDF & Create Goal";
+        return;
+      }
+      if (!pdfBlob) {
+        showToast("Saved PDF data was not found in browser storage.", "warning");
+        analyzeBtn.disabled = false;
+        analyzeBtn.textContent = "Analyze PDF & Create Goal";
+        return;
+      }
+      pdfFilename = mat.filename;
+      isFromSavedMaterials = true;
+    } else {
+      const file = document.getElementById("cgPdfFile").files[0];
+      if (!file) {
+        showToast("Please select a PDF file first.", "warning");
+        return;
+      }
+      pdfBlob = file;
+      pdfFilename = file.name;
     }
 
-    const docType = document.getElementById("cgPdfType").value;
     analyzeBtn.disabled = true;
     analyzeBtn.textContent = "Analyzing PDF...";
 
     try {
-      const parsed = await extractPdfContent(file);
+      const parsed = await extractPdfContent(pdfBlob);
       const extracted = await extractSyllabusViaBackend({
         text: parsed.text,
-        filename: file.name,
+        filename: pdfFilename,
         docType,
         pageImages: parsed.pageImages
       });
 
-      const matMeta = await storeMaterialFile(
-        profile.uid,
-        {
-          id: uid("mat"),
-          filename: file.name,
-          docType,
-          docTypeLabel: docType === "question_bank" ? "Question Bank PDF" : "Syllabus PDF",
-          subjectName: extracted.subject,
-          uploadedAt: getTodayISO()
-        },
-        file
-      );
+      if (!isFromSavedMaterials) {
+        const matMeta = await storeMaterialFile(
+          profile.uid,
+          {
+            id: uid("mat"),
+            filename: pdfFilename,
+            docType,
+            docTypeLabel: docType === "question_bank" ? "Question Bank PDF" : "Syllabus PDF",
+            subjectName: extracted.subject,
+            uploadedAt: getTodayISO()
+          },
+          pdfBlob
+        );
 
-      await mutateState((s) => {
-        s.materials.unshift(matMeta);
-      });
+        await mutateState((s) => {
+          s.materials.unshift(matMeta);
+        });
+      }
 
       modalExtraction = extracted;
       const modCount = (extracted.modules || []).length;

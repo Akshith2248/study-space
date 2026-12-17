@@ -328,6 +328,17 @@ window.StudySpace.Data = (() => {
     return { ...materialMeta, id, downloadUrl: "", storagePath: "" };
   }
 
+  async function getMaterialFileBlob(material) {
+    if (!material) return null;
+    if (material.downloadUrl) {
+      const resp = await fetch(material.downloadUrl);
+      if (!resp.ok) throw new Error("Could not download PDF from cloud storage.");
+      return await resp.blob();
+    }
+    const rec = await getLocalPdfBlob(material.id);
+    return rec && rec.blob ? rec.blob : null;
+  }
+
   async function openMaterialFile(material) {
     if (material.downloadUrl) {
       window.open(material.downloadUrl, "_blank", "noopener,noreferrer");
@@ -439,6 +450,7 @@ window.StudySpace.Data = (() => {
     loadAcademicState,
     saveAcademicState,
     storeMaterialFile,
+    getMaterialFileBlob,
     openMaterialFile,
     removeMaterialFile,
     getModuleStats,
