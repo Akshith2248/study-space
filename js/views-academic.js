@@ -52,17 +52,14 @@ function statusBadgeClass(status) {
 }
 
 function buildAcademicTag(profile) {
-  if (profile.educationType === "B.Tech") {
-    return [profile.educationType, profile.branch, profile.year, profile.semester].filter(Boolean).join(" • ");
-  }
-  return profile.educationType || "College Student";
+  return `B.Tech • ${profile.year || "2nd Year"}`;
 }
 
 /* ============================================================================
-   1. SIMPLE HOME DASHBOARD
+   1. CLEAN MINIMAL HOME (NO PROGRESS / NO TODAY'S GOALS / NO BLOAT)
    ============================================================================ */
 function renderDashboardView(root, ctx) {
-  const { profile, state, esc, navigate, startTopicLearning, updateRing, openCreateGoalModal } = ctx;
+  const { profile, state, esc, navigate, startTopicLearning, openCreateGoalModal } = ctx;
   const stats = computeOverallAnalytics(state);
   const quote = QUOTES[quoteIdx % QUOTES.length];
 
@@ -70,7 +67,7 @@ function renderDashboardView(root, ctx) {
     <section class="page-header">
       <div class="page-title-group">
         <h2>Welcome back, ${esc(profile.name)}!</h2>
-        <p>${esc(buildAcademicTag(profile))} • ${esc(formatDisplayDate(getTodayISO()))}</p>
+        <p>${esc(buildAcademicTag(profile))}</p>
       </div>
       <div style="display: flex; gap: 10px; flex-wrap: wrap;">
         <button type="button" class="btn btn-primary" id="dashCreateGoalBtn">+ Create Goal / Upload PDF</button>
@@ -89,7 +86,7 @@ function renderDashboardView(root, ctx) {
       <div class="stat-card">
         <div class="stat-icon blue"><strong>T</strong></div>
         <div>
-          <div class="stat-label">Tasks (Modules)</div>
+          <div class="stat-label">Module Tasks</div>
           <div class="stat-value">${stats.totalModules}</div>
         </div>
       </div>
@@ -102,59 +99,31 @@ function renderDashboardView(root, ctx) {
       </div>
     </section>
 
-    <section class="grid-2">
-      <!-- Overall Progress Ring -->
-      <div class="card" style="display: flex; align-items: center; justify-content: space-between; gap: 18px;">
-        <div>
-          <span class="badge badge-purple" style="margin-bottom: 10px;">Overall Study Progress</span>
-          <h3 style="font-size: 1.12rem; margin-bottom: 6px;">${stats.overallPercent}% Complete</h3>
-          <p style="color: var(--text-secondary); font-size: 0.86rem; margin-bottom: 14px;">
-            ${
-              stats.totalSubjects === 0
-                ? "Create a Goal or upload your Syllabus PDF to start tracking."
-                : `${stats.remainingTopics} topics left across ${stats.totalSubjects} goals.`
-            }
-          </p>
-          <button type="button" class="btn btn-soft-purple btn-sm" id="dashProgressBtn">View Progress →</button>
-        </div>
-        <div class="progress-ring-wrap">
-          <svg class="progress-ring-svg" viewBox="0 0 140 140">
-            <circle class="progress-ring-bg" cx="70" cy="70" r="58"></circle>
-            <circle class="progress-ring-fill" id="dashRingCircle" cx="70" cy="70" r="58"></circle>
-          </svg>
-          <div class="progress-ring-center">
-            <span class="progress-ring-percent" id="dashRingPercent">0%</span>
-            <span class="progress-ring-caption">Done</span>
-          </div>
-        </div>
+    <!-- Continue Learning -->
+    <section class="card" style="margin-bottom: 20px;">
+      <div class="card-header">
+        <h3 class="card-title">Continue Learning</h3>
+        <button type="button" class="btn btn-secondary btn-sm" id="dashAllSubjectsBtn">Goals &amp; Tasks →</button>
       </div>
-
-      <!-- Continue Learning (Clean 3 items max) -->
-      <div class="card">
-        <div class="card-header">
-          <h3 class="card-title">Continue Learning</h3>
-          <button type="button" class="btn btn-secondary btn-sm" id="dashAllSubjectsBtn">Goals &amp; Tasks →</button>
-        </div>
-        ${
-          stats.continueLearning.length === 0
-            ? `<p style="color: var(--text-secondary); font-size: 0.86rem;">No pending topics right now. Click <strong>+ Create Goal / Upload PDF</strong> to begin.</p>`
-            : `<div class="compact-list">
-                ${stats.continueLearning
-                  .slice(0, 3)
-                  .map(
-                    (entry) => `
-                  <div class="compact-item">
-                    <div style="min-width: 0;">
-                      <div style="font-weight: 700; font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${esc(entry.topic.name)}</div>
-                      <div style="font-size: 0.75rem; color: var(--text-secondary);">${esc(entry.subjectName)} • ${esc(entry.moduleName)}</div>
-                    </div>
-                    <button type="button" class="btn btn-primary btn-sm" data-learn-topic="${esc(entry.subjectId)}|${esc(entry.moduleId)}|${esc(entry.topic.id)}">Start Learning</button>
-                  </div>`
-                  )
-                  .join("")}
-              </div>`
-        }
-      </div>
+      ${
+        stats.continueLearning.length === 0
+          ? `<p style="color: var(--text-secondary); font-size: 0.88rem;">No topics yet. Click <strong>+ Create Goal / Upload PDF</strong> to add your first subject.</p>`
+          : `<div class="compact-list">
+              ${stats.continueLearning
+                .slice(0, 3)
+                .map(
+                  (entry) => `
+                <div class="compact-item">
+                  <div style="min-width: 0;">
+                    <div style="font-weight: 700; font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${esc(entry.topic.name)}</div>
+                    <div style="font-size: 0.75rem; color: var(--text-secondary);">${esc(entry.subjectName)} • ${esc(entry.moduleName)}</div>
+                  </div>
+                  <button type="button" class="btn btn-primary btn-sm" data-learn-topic="${esc(entry.subjectId)}|${esc(entry.moduleId)}|${esc(entry.topic.id)}">Start Learning</button>
+                </div>`
+                )
+                .join("")}
+            </div>`
+      }
     </section>
 
     <!-- Compact Motivational Quote Bar -->
@@ -167,12 +136,9 @@ function renderDashboardView(root, ctx) {
     </section>
   `;
 
-  updateRing(document.getElementById("dashRingCircle"), document.getElementById("dashRingPercent"), stats.overallPercent);
-
   document.getElementById("dashCreateGoalBtn")?.addEventListener("click", () => openCreateGoalModal());
   document.getElementById("dashGoalsBtn")?.addEventListener("click", () => navigate("subjects"));
   document.getElementById("dashAllSubjectsBtn")?.addEventListener("click", () => navigate("subjects"));
-  document.getElementById("dashProgressBtn")?.addEventListener("click", () => navigate("progress"));
   document.getElementById("refreshQuoteBtn")?.addEventListener("click", () => {
     quoteIdx = (quoteIdx + 1) % QUOTES.length;
     ctx.rerender();
@@ -497,10 +463,6 @@ function openCreateGoalModal(ctx) {
               .map((m) => `<div style="margin-bottom: 4px;"><strong>${esc(m.name)}</strong> (${(m.topics || []).length} topics)</div>`)
               .join("")}
           </div>
-          <label style="display: flex; align-items: center; gap: 6px; font-size: 0.78rem; color: var(--text-secondary); margin-top: 8px;">
-            <input type="checkbox" id="cgReplaceSample" checked />
-            <span>Replace initial sample demo subjects</span>
-          </label>
         </div>
       `;
 
@@ -1268,15 +1230,9 @@ function renderExtractionReviewHTML(ext, subjects, esc) {
           .join("")}
       </div>
 
-      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 16px;">
-        <label style="font-size: 0.82rem; color: var(--text-secondary); display: flex; align-items: center; gap: 6px;">
-          <input type="checkbox" id="replaceSampleChk" checked />
-          <span>Replace initial sample demo subjects</span>
-        </label>
-        <div style="display: flex; gap: 8px;">
-          <button type="button" class="btn btn-secondary" id="addRevModuleBtn">+ Add Module Task</button>
-          <button type="button" class="btn btn-primary" id="confirmSaveExtBtn">Confirm &amp; Save Goal</button>
-        </div>
+      <div style="display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 16px;">
+        <button type="button" class="btn btn-secondary" id="addRevModuleBtn">+ Add Module Task</button>
+        <button type="button" class="btn btn-primary" id="confirmSaveExtBtn">Confirm &amp; Save Goal</button>
       </div>
     </section>
   `;

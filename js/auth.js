@@ -1,5 +1,5 @@
 /**
- * StudySpace – Login & Signup Controller (works over both file:// and http://)
+ * StudySpace – Minimal Login & Signup Controller (Username, B.Tech Year, Password)
  */
 
 document.addEventListener("DOMContentLoaded", async () => {
@@ -9,11 +9,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     loginStudent,
     signUpStudent
   } = window.StudySpace.Data;
-
-  const modeIndicator = document.getElementById("authModeIndicator");
-  modeIndicator.textContent = isFirebaseMode()
-    ? "Connected to Firebase Authentication & Cloud Firestore"
-    : "Local Workspace Mode (Saves directly in your browser)";
 
   const active = await getActiveUser().catch(() => null);
   if (active) {
@@ -26,8 +21,6 @@ document.addEventListener("DOMContentLoaded", async () => {
   const signInForm = document.getElementById("signInForm");
   const signUpForm = document.getElementById("signUpForm");
   const authAlert = document.getElementById("authAlert");
-  const eduSelect = document.getElementById("regEducationType");
-  const btechFields = document.getElementById("btechFields");
 
   function showAlert(msg) {
     authAlert.textContent = msg;
@@ -52,13 +45,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   tabSignIn.addEventListener("click", () => switchTab("signin"));
   tabSignUp.addEventListener("click", () => switchTab("signup"));
 
-  eduSelect.addEventListener("change", () => {
-    btechFields.style.display = eduSelect.value === "B.Tech" ? "block" : "none";
-  });
-
   if (!isFirebaseMode()) {
     try {
-      const existing = JSON.parse(localStorage.getItem("studyspace_v2_users") || "[]");
+      const existing = JSON.parse(localStorage.getItem("studyspace_v3_users") || "[]");
       if (!existing.length) switchTab("signup");
     } catch {
       switchTab("signup");
@@ -68,68 +57,47 @@ document.addEventListener("DOMContentLoaded", async () => {
   signInForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     clearAlert();
-    const email = document.getElementById("loginEmail").value;
+    const username = document.getElementById("loginUsername").value;
     const password = document.getElementById("loginPassword").value;
-    const emailErr = document.getElementById("loginEmailError");
-    const passErr = document.getElementById("loginPasswordError");
 
-    emailErr.classList.toggle("show", !email.trim());
-    passErr.classList.toggle("show", !password);
-    if (!email.trim() || !password) return;
+    document.getElementById("loginUserError").classList.toggle("show", !username.trim());
+    document.getElementById("loginPasswordError").classList.toggle("show", !password);
+    if (!username.trim() || !password) return;
 
     const btn = document.getElementById("signInSubmitBtn");
     btn.disabled = true;
     btn.textContent = "Signing in...";
     try {
-      await loginStudent({ email, password });
+      await loginStudent({ username, password });
       window.location.href = "index.html";
     } catch (err) {
       showAlert(err.message || "Could not sign in.");
       btn.disabled = false;
-      btn.textContent = "Sign In to StudySpace";
+      btn.textContent = "Sign In";
     }
   });
 
   signUpForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     clearAlert();
-    const name = document.getElementById("regName").value;
-    const email = document.getElementById("regEmail").value;
-    const password = document.getElementById("regPassword").value;
-    const educationType = eduSelect.value;
-    const branch = document.getElementById("regBranch").value;
+    const username = document.getElementById("regUsername").value;
     const year = document.getElementById("regYear").value;
-    const semester = document.getElementById("regSemester").value;
-    const useSampleDemo = document.getElementById("regSampleDemo").checked;
+    const password = document.getElementById("regPassword").value;
 
-    const nameErr = document.getElementById("regNameError");
-    const emailErr = document.getElementById("regEmailError");
-    const passErr = document.getElementById("regPasswordError");
-
-    nameErr.classList.toggle("show", !name.trim());
-    emailErr.classList.toggle("show", !email.includes("@"));
-    passErr.classList.toggle("show", password.length < 6);
-    if (!name.trim() || !email.includes("@") || password.length < 6) return;
+    document.getElementById("regUserError").classList.toggle("show", !username.trim());
+    document.getElementById("regPasswordError").classList.toggle("show", password.length < 4);
+    if (!username.trim() || password.length < 4) return;
 
     const btn = document.getElementById("signUpSubmitBtn");
     btn.disabled = true;
     btn.textContent = "Creating account...";
     try {
-      await signUpStudent({
-        name,
-        email,
-        password,
-        educationType,
-        branch,
-        year,
-        semester,
-        useSampleDemo
-      });
+      await signUpStudent({ username, year, password });
       window.location.href = "index.html";
     } catch (err) {
       showAlert(err.message || "Could not create account.");
       btn.disabled = false;
-      btn.textContent = "Create Student Account";
+      btn.textContent = "Create Account";
     }
   });
 });

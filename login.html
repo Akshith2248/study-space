@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>StudySpace – Login &amp; Student Signup</title>
+  <title>StudySpace – Login</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -19,13 +19,13 @@
         </svg>
       </div>
       <h1>StudySpace</h1>
-      <p style="color: var(--text-secondary); font-size: 0.9rem;">AI-Powered Academic Planner for College Students</p>
+      <p style="color: var(--text-secondary); font-size: 0.9rem;">Personal Study Companion</p>
     </div>
 
     <section class="auth-card">
       <div class="auth-tabs" role="tablist">
         <button type="button" class="auth-tab active" id="tabSignIn">Sign In</button>
-        <button type="button" class="auth-tab" id="tabSignUp">Student Sign Up</button>
+        <button type="button" class="auth-tab" id="tabSignUp">Sign Up</button>
       </div>
 
       <div class="auth-alert" id="authAlert" role="alert"></div>
@@ -33,9 +33,9 @@
       <!-- Sign In Form -->
       <form id="signInForm" novalidate>
         <div class="form-group">
-          <label for="loginEmail">Email *</label>
-          <input type="email" id="loginEmail" class="input-control" placeholder="student@college.edu" required />
-          <span class="form-error" id="loginEmailError">Please enter your email.</span>
+          <label for="loginUsername">Username *</label>
+          <input type="text" id="loginUsername" class="input-control" placeholder="e.g., Akshith" required />
+          <span class="form-error" id="loginUserError">Please enter your username.</span>
         </div>
 
         <div class="form-group">
@@ -45,105 +45,42 @@
         </div>
 
         <button type="submit" class="btn btn-primary" id="signInSubmitBtn" style="width: 100%; margin-top: 6px;">
-          Sign In to StudySpace
+          Sign In
         </button>
       </form>
 
-      <!-- Student Sign Up Form -->
+      <!-- Sign Up Form (Only Username, B.Tech Year, Password) -->
       <form id="signUpForm" style="display: none;" novalidate>
-        <div class="form-grid">
-          <div class="form-group">
-            <label for="regName">Full Name *</label>
-            <input type="text" id="regName" class="input-control" placeholder="e.g., Akshith" required />
-            <span class="form-error" id="regNameError">Please enter your name.</span>
-          </div>
-
-          <div class="form-group">
-            <label for="regEmail">Email *</label>
-            <input type="email" id="regEmail" class="input-control" placeholder="e.g., akshith@college.edu" required />
-            <span class="form-error" id="regEmailError">Please enter a valid email.</span>
-          </div>
+        <div class="form-group">
+          <label for="regUsername">Username *</label>
+          <input type="text" id="regUsername" class="input-control" placeholder="e.g., Akshith" required />
+          <span class="form-error" id="regUserError">Please enter a username.</span>
         </div>
 
-        <div class="form-grid">
-          <div class="form-group">
-            <label for="regPassword">Password *</label>
-            <input type="password" id="regPassword" class="input-control" placeholder="Min 6 characters" required />
-            <span class="form-error" id="regPasswordError">Password must be at least 6 characters.</span>
-          </div>
-
-          <div class="form-group">
-            <label for="regEducationType">Education Type *</label>
-            <select id="regEducationType" class="select-control">
-              <option value="B.Tech">B.Tech</option>
-              <option value="Degree">Degree</option>
-              <option value="Diploma">Diploma</option>
-              <option value="Other">Other</option>
-            </select>
-          </div>
+        <div class="form-group">
+          <label for="regYear">B.Tech Year *</label>
+          <select id="regYear" class="select-control">
+            <option value="1st Year">1st Year</option>
+            <option value="2nd Year" selected>2nd Year</option>
+            <option value="3rd Year">3rd Year</option>
+            <option value="4th Year">4th Year</option>
+          </select>
         </div>
 
-        <!-- B.Tech Conditional Academic Details -->
-        <div id="btechFields">
-          <div class="form-grid">
-            <div class="form-group">
-              <label for="regBranch">Branch *</label>
-              <select id="regBranch" class="select-control">
-                <option value="CSE">CSE</option>
-                <option value="ECE">ECE</option>
-                <option value="EEE">EEE</option>
-                <option value="IT">IT</option>
-                <option value="Mechanical">Mechanical</option>
-                <option value="Civil">Civil</option>
-                <option value="AI & DS">AI &amp; DS</option>
-                <option value="Other">Other</option>
-              </select>
-            </div>
-
-            <div class="form-group">
-              <label for="regYear">Year of Study *</label>
-              <select id="regYear" class="select-control">
-                <option value="1st Year">1st Year</option>
-                <option value="2nd Year" selected>2nd Year</option>
-                <option value="3rd Year">3rd Year</option>
-                <option value="4th Year">4th Year</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="form-group">
-            <label for="regSemester">Semester *</label>
-            <select id="regSemester" class="select-control">
-              <option value="Semester 1">Semester 1</option>
-              <option value="Semester 2">Semester 2</option>
-              <option value="Semester 3">Semester 3</option>
-              <option value="Semester 4" selected>Semester 4</option>
-              <option value="Semester 5">Semester 5</option>
-              <option value="Semester 6">Semester 6</option>
-              <option value="Semester 7">Semester 7</option>
-              <option value="Semester 8">Semester 8</option>
-            </select>
-          </div>
+        <div class="form-group">
+          <label for="regPassword">Password *</label>
+          <input type="password" id="regPassword" class="input-control" placeholder="Min 4 characters" required />
+          <span class="form-error" id="regPasswordError">Password must be at least 4 characters.</span>
         </div>
 
-        <label style="display: flex; align-items: center; gap: 8px; font-size: 0.82rem; color: var(--text-secondary); margin: 4px 0 12px; cursor: pointer;">
-          <input type="checkbox" id="regSampleDemo" />
-          <span>Load initial sample B.Tech subjects (can be replaced anytime with uploaded PDFs)</span>
-        </label>
-
-        <button type="submit" class="btn btn-blue" id="signUpSubmitBtn" style="width: 100%;">
-          Create Student Account
+        <button type="submit" class="btn btn-blue" id="signUpSubmitBtn" style="width: 100%; margin-top: 6px;">
+          Create Account
         </button>
       </form>
-
-      <div style="margin-top: 14px; text-align: center; font-size: 0.78rem; color: var(--text-muted);" id="authModeIndicator">
-        Checking storage mode...
-      </div>
     </section>
   </main>
 
   <script src="js/firebase-config.js"></script>
-  <script src="js/sample-data.js"></script>
   <script src="js/data-service.js"></script>
   <script src="js/auth.js"></script>
 </body>

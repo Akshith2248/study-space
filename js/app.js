@@ -1,5 +1,5 @@
 /**
- * StudySpace – Main Application Controller & Router (works over file:// and http://)
+ * StudySpace – Clean Main Application Controller & Router (No Bloatware)
  */
 
 window.StudySpace = window.StudySpace || {};
@@ -7,12 +7,10 @@ window.StudySpace = window.StudySpace || {};
 document.addEventListener("DOMContentLoaded", async () => {
   const {
     getActiveUser,
-    isFirebaseMode,
     loadAcademicState,
     logoutStudent,
     saveAcademicState
   } = window.StudySpace.Data;
-  const { checkBackendHealth } = window.StudySpace.AiService;
   const Academic = window.StudySpace.ViewsAcademic;
   const Planner = window.StudySpace.ViewsPlanner;
 
@@ -63,82 +61,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     };
   }
 
-  function updateRing(circleEl, percentEl, percentage) {
-    if (!circleEl || !percentEl) return;
-    const r = Number(circleEl.getAttribute("r")) || 58;
-    const c = 2 * Math.PI * r;
-    const clamped = Math.max(0, Math.min(100, Number(percentage) || 0));
-    circleEl.style.strokeDasharray = `${c}`;
-    circleEl.style.strokeDashoffset = `${c - (clamped / 100) * c}`;
-    percentEl.textContent = `${clamped}%`;
-  }
-
-  function createFocusTimer(onTick) {
-    let seconds = 25 * 60;
-    let defaultSeconds = 25 * 60;
-    let intervalId = null;
-
-    function getFormatted() {
-      const m = String(Math.floor(seconds / 60)).padStart(2, "0");
-      const s = String(seconds % 60).padStart(2, "0");
-      return `${m}:${s}`;
-    }
-
-    function syncDom() {
-      const topEl = document.getElementById("timerDisplay");
-      const bigEl = document.getElementById("bigTimerDisplay");
-      const btnTop = document.getElementById("timerStartPauseBtn");
-      const formatted = getFormatted();
-      if (topEl) topEl.textContent = formatted;
-      if (bigEl) bigEl.textContent = formatted;
-      if (btnTop) btnTop.textContent = intervalId ? "Pause" : "Start";
-    }
-
-    function toggle() {
-      if (intervalId) {
-        clearInterval(intervalId);
-        intervalId = null;
-      } else {
-        intervalId = setInterval(() => {
-          if (seconds > 0) {
-            seconds -= 1;
-            syncDom();
-            if (onTick) onTick();
-          } else {
-            clearInterval(intervalId);
-            intervalId = null;
-            syncDom();
-            showToast("Focus session complete! Great work!");
-          }
-        }, 1000);
-      }
-      syncDom();
-    }
-
-    function reset() {
-      if (intervalId) {
-        clearInterval(intervalId);
-        intervalId = null;
-      }
-      seconds = defaultSeconds;
-      syncDom();
-    }
-
-    function setMinutes(mins) {
-      defaultSeconds = mins * 60;
-      reset();
-    }
-
-    return {
-      getFormatted,
-      isRunning: () => Boolean(intervalId),
-      toggle,
-      reset,
-      setMinutes,
-      syncDom
-    };
-  }
-
   try {
     let profile = await getActiveUser();
     if (!profile) {
@@ -147,7 +69,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
 
     let state = await loadAcademicState(profile.uid);
-    const timer = createFocusTimer();
 
     const sidebar = document.getElementById("sidebar");
     const backdrop = document.getElementById("sidebarBackdrop");
@@ -157,26 +78,12 @@ document.addEventListener("DOMContentLoaded", async () => {
     function refreshSidebarProfile() {
       document.getElementById("sidebarUserName").textContent = profile.name || "Student";
       document.getElementById("sidebarAvatar").textContent = (profile.name || "S").charAt(0).toUpperCase();
-      const meta =
-        profile.educationType === "B.Tech"
-          ? `${profile.branch || "B.Tech"} • ${profile.semester || ""}`
-          : profile.educationType || "College Student";
-      document.getElementById("sidebarUserMeta").textContent = meta;
+      document.getElementById("sidebarUserMeta").textContent = `B.Tech • ${profile.year || "2nd Year"}`;
     }
 
     refreshSidebarProfile();
 
-    checkBackendHealth().then((h) => {
-      const pill = document.getElementById("systemStatusPill");
-      if (!pill) return;
-      const storageLabel = isFirebaseMode() ? "Firebase Cloud" : "Local Mode";
-      const aiLabel = h.aiConfigured ? `AI: ${h.provider.toUpperCase()}` : h.ok ? "Local PDF Parser" : "Offline Browser Mode";
-      pill.textContent = `${storageLabel} • ${aiLabel}`;
-    });
-
     document.getElementById("logoutBtn").addEventListener("click", logoutStudent);
-    document.getElementById("timerStartPauseBtn").addEventListener("click", () => timer.toggle());
-    document.getElementById("timerResetBtn").addEventListener("click", () => timer.reset());
 
     toggleBtn?.addEventListener("click", () => {
       sidebar.classList.toggle("open");
@@ -265,8 +172,6 @@ document.addEventListener("DOMContentLoaded", async () => {
       openModal,
       closeModal,
       confirmAction,
-      updateRing,
-      timer,
       mutateState,
       navigate,
       rerender: () => renderRoute(),
@@ -276,9 +181,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     };
 
     function setActiveNav(baseRoute) {
-      const mapped = baseRoute === "goals" ? "subjects" : baseRoute;
       document.querySelectorAll(".nav-link").forEach((btn) => {
-        btn.classList.toggle("active", btn.dataset.route === mapped);
+        btn.classList.toggle("active", btn.dataset.route === baseRoute);
       });
     }
 
@@ -289,7 +193,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
       setActiveNav(rootRoute);
 
-      if (rootRoute === "subjects" || rootRoute === "goals") {
+      if (rootRoute === "subjects") {
         if (parts.length >= 4 && parts[2] === "modules") {
           Academic.renderModuleTopicsView(viewRoot, ctx, parts[1], parts[3]);
         } else if (parts.length >= 2) {
@@ -302,10 +206,6 @@ document.addEventListener("DOMContentLoaded", async () => {
 
       if (rootRoute === "materials") {
         Academic.renderMaterialsView(viewRoot, ctx);
-      } else if (rootRoute === "today") {
-        Planner.renderTodayTasksView(viewRoot, ctx);
-      } else if (rootRoute === "progress") {
-        Planner.renderProgressView(viewRoot, ctx);
       } else if (rootRoute === "notes") {
         Planner.renderNotesView(viewRoot, ctx);
       } else if (rootRoute === "settings") {

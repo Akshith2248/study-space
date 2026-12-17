@@ -61,17 +61,9 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="6"></circle><circle cx="12" cy="12" r="2"></circle></svg>
             <span>Goals &amp; Tasks</span>
           </button>
-          <button type="button" class="nav-link" data-route="today">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"></path><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>
-            <span>Today's Plan</span>
-          </button>
           <button type="button" class="nav-link" data-route="materials">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
             <span>Study Materials</span>
-          </button>
-          <button type="button" class="nav-link" data-route="progress">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
-            <span>Progress</span>
           </button>
           <button type="button" class="nav-link" data-route="notes">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
@@ -103,17 +95,6 @@
 
     <!-- Main Workspace -->
     <main class="main-content">
-      <div class="top-bar">
-        <span class="mode-pill" id="systemStatusPill">Initializing...</span>
-
-        <!-- Always-Accessible Compact Focus Timer -->
-        <div class="timer-pill" id="focusTimerBar">
-          <span>Focus Timer: <strong id="timerDisplay">25:00</strong></span>
-          <button type="button" id="timerStartPauseBtn">Start</button>
-          <button type="button" id="timerResetBtn">Reset</button>
-        </div>
-      </div>
-
       <div id="viewRoot">
         <div style="padding: 32px; text-align: center; color: #475569;">Loading StudySpace...</div>
       </div>
@@ -128,7 +109,6 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <script src="js/firebase-config.js"></script>
-  <script src="js/sample-data.js"></script>
   <script src="js/data-service.js"></script>
   <script src="js/pdf-service.js"></script>
   <script src="js/ai-service.js"></script>

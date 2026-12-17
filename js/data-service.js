@@ -1,34 +1,26 @@
 /**
- * StudySpace – Unified Data Service
- * Uses Firebase Authentication, Cloud Firestore, and Firebase Storage when configured over http(s)://,
- * and seamlessly falls back to per-user isolated LocalStorage + IndexedDB in Local Mode (including file://).
+ * StudySpace – Clean Unified Data Service (No Bloatware, No Pre-seeded Sample Data)
+ * Uses per-user LocalStorage + IndexedDB (or Firebase when configured over http(s)://).
  */
 
 window.StudySpace = window.StudySpace || {};
 
 window.StudySpace.Data = (() => {
   const { getActiveFirebaseConfig } = window.StudySpace.FirebaseConfig;
-  const { buildSampleAcademicState } = window.StudySpace.SampleData;
 
-  const LOCAL_USERS_KEY = "studyspace_v2_users";
-  const LOCAL_SESSION_KEY = "studyspace_v2_session";
-  const IDB_NAME = "studyspace_v2_pdfs";
+  const LOCAL_USERS_KEY = "studyspace_v3_users";
+  const LOCAL_SESSION_KEY = "studyspace_v3_session";
+  const IDB_NAME = "studyspace_v3_pdfs";
   const IDB_STORE = "pdfs";
 
   let firebaseClients = null;
 
-  function getRelativeDateISO(offsetDays = 0) {
+  function getTodayISO() {
     const d = new Date();
-    d.setHours(12, 0, 0, 0);
-    d.setDate(d.getDate() + offsetDays);
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, "0");
     const day = String(d.getDate()).padStart(2, "0");
     return `${y}-${m}-${day}`;
-  }
-
-  function getTodayISO() {
-    return getRelativeDateISO(0);
   }
 
   function formatDisplayDate(iso) {
@@ -147,16 +139,13 @@ window.StudySpace.Data = (() => {
   }
 
   function stateStorageKey(userId) {
-    return `studyspace_v2_state_${userId}`;
+    return `studyspace_v3_state_${userId}`;
   }
 
   function getEmptyState() {
     return {
-      isSampleData: false,
       subjects: [],
       questions: [],
-      tasks: [],
-      goals: [],
       materials: [],
       resources: []
     };
@@ -164,14 +153,16 @@ window.StudySpace.Data = (() => {
 
   function normalizeState(raw) {
     return {
-      isSampleData: Boolean(raw.isSampleData),
-      subjects: Array.isArray(raw.subjects) ? raw.subjects : [],
-      questions: Array.isArray(raw.questions) ? raw.questions : [],
-      tasks: Array.isArray(raw.tasks) ? raw.tasks : [],
-      goals: Array.isArray(raw.goals) ? raw.goals : [],
-      materials: Array.isArray(raw.materials) ? raw.materials : [],
-      resources: Array.isArray(raw.resources) ? raw.resources : []
+      subjects: Array.isArray(raw?.subjects) ? raw.subjects : [],
+      questions: Array.isArray(raw?.questions) ? raw.questions : [],
+      materials: Array.isArray(raw?.materials) ? raw.materials : [],
+      resources: Array.isArray(raw?.resources) ? raw.resources : []
     };
+  }
+
+  function usernameToAuthEmail(username) {
+    const slug = username.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "_");
+    return `${slug}@studyspace.local`;
   }
 
   async function getActiveUser() {
@@ -185,40 +176,28 @@ window.StudySpace.Data = (() => {
       });
       if (!user) return null;
       const snap = await fb.fsMod.getDoc(fb.fsMod.doc(fb.db, "users", user.uid));
-      const profile = snap.exists() ? snap.data() : { name: user.email, email: user.email, educationType: "B.Tech" };
+      const profile = snap.exists() ? snap.data() : { name: user.email, year: "2nd Year", educationType: "B.Tech" };
       return { uid: user.uid, ...profile };
     }
     return getLocalSession();
   }
 
-  async function signUpStudent({
-    name,
-    email,
-    password,
-    educationType,
-    branch,
-    year,
-    semester,
-    useSampleDemo
-  }) {
-    const cleanEmail = email.trim().toLowerCase();
+  async function signUpStudent({ username, year, password }) {
+    const cleanName = username.trim();
+    const keyName = cleanName.toLowerCase();
     const profile = {
-      name: name.trim(),
-      email: cleanEmail,
-      educationType: educationType || "B.Tech",
-      branch: educationType === "B.Tech" ? branch || "CSE" : "",
-      year: educationType === "B.Tech" ? year || "2nd Year" : "",
-      semester: educationType === "B.Tech" ? semester || "Semester 4" : "",
+      name: cleanName,
+      usernameKey: keyName,
+      educationType: "B.Tech",
+      year: year || "2nd Year",
       createdAt: getTodayISO()
     };
 
-    const initialState = useSampleDemo
-      ? buildSampleAcademicState(getTodayISO(), getRelativeDateISO)
-      : getEmptyState();
+    const initialState = getEmptyState();
 
     const fb = await ensureFirebase();
     if (fb) {
-      const cred = await fb.authMod.createUserWithEmailAndPassword(fb.auth, cleanEmail, password);
+      const cred = await fb.authMod.createUserWithEmailAndPassword(fb.auth, usernameToAuthEmail(cleanName), password);
       const userId = cred.user.uid;
       await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "users", userId), profile);
       await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "users", userId, "workspace", "academic"), initialState);
@@ -226,8 +205,8 @@ window.StudySpace.Data = (() => {
     }
 
     const users = getLocalUsers();
-    if (users.some((u) => u.email === cleanEmail)) {
-      throw new Error("An account with this email already exists. Please sign in.");
+    if (users.some((u) => u.usernameKey === keyName)) {
+      throw new Error("That username already exists. Please sign in.");
     }
     const userId = uid("stu");
     users.push({ uid: userId, password, ...profile });
@@ -237,20 +216,21 @@ window.StudySpace.Data = (() => {
     return { uid: userId, ...profile };
   }
 
-  async function loginStudent({ email, password }) {
-    const cleanEmail = email.trim().toLowerCase();
+  async function loginStudent({ username, password }) {
+    const cleanName = username.trim();
+    const keyName = cleanName.toLowerCase();
     const fb = await ensureFirebase();
     if (fb) {
-      const cred = await fb.authMod.signInWithEmailAndPassword(fb.auth, cleanEmail, password);
+      const cred = await fb.authMod.signInWithEmailAndPassword(fb.auth, usernameToAuthEmail(cleanName), password);
       const snap = await fb.fsMod.getDoc(fb.fsMod.doc(fb.db, "users", cred.user.uid));
-      const profile = snap.exists() ? snap.data() : { name: cleanEmail, email: cleanEmail, educationType: "B.Tech" };
+      const profile = snap.exists() ? snap.data() : { name: cleanName, year: "2nd Year", educationType: "B.Tech" };
       return { uid: cred.user.uid, ...profile };
     }
 
     const users = getLocalUsers();
-    const found = users.find((u) => u.email === cleanEmail);
+    const found = users.find((u) => u.usernameKey === keyName);
     if (!found) {
-      throw new Error("No student account found with this email.");
+      throw new Error("No account found with this username.");
     }
     if (found.password !== password) {
       throw new Error("Incorrect password. Please try again.");
@@ -270,9 +250,14 @@ window.StudySpace.Data = (() => {
   }
 
   async function updateStudentProfile(userId, updates) {
+    const nextUpdates = { ...updates };
+    if (nextUpdates.name) {
+      nextUpdates.usernameKey = nextUpdates.name.trim().toLowerCase();
+    }
+
     const fb = await ensureFirebase();
     if (fb) {
-      await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "users", userId), updates, { merge: true });
+      await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "users", userId), nextUpdates, { merge: true });
       const snap = await fb.fsMod.getDoc(fb.fsMod.doc(fb.db, "users", userId));
       return { uid: userId, ...snap.data() };
     }
@@ -280,7 +265,7 @@ window.StudySpace.Data = (() => {
     const users = getLocalUsers();
     const idx = users.findIndex((u) => u.uid === userId);
     if (idx !== -1) {
-      users[idx] = { ...users[idx], ...updates };
+      users[idx] = { ...users[idx], ...nextUpdates };
       saveLocalUsers(users);
       const { password: _pw, ...safe } = users[idx];
       localStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(safe));
@@ -383,13 +368,11 @@ window.StudySpace.Data = (() => {
     const modules = Array.isArray(subject?.modules) ? subject.modules : [];
     let totalTopics = 0;
     let completedTopics = 0;
-    let inProgressTopics = 0;
 
     for (const mod of modules) {
       const ms = getModuleStats(mod);
       totalTopics += ms.total;
       completedTopics += ms.completed;
-      inProgressTopics += ms.inProgress;
     }
 
     const percent = totalTopics ? Math.round((completedTopics / totalTopics) * 100) : 0;
@@ -397,7 +380,6 @@ window.StudySpace.Data = (() => {
       totalModules: modules.length,
       totalTopics,
       completedTopics,
-      inProgressTopics,
       remainingTopics: totalTopics - completedTopics,
       percent
     };
@@ -408,7 +390,6 @@ window.StudySpace.Data = (() => {
     let totalModules = 0;
     let totalTopics = 0;
     let completedTopics = 0;
-    let inProgressTopics = 0;
     const allTopicEntries = [];
 
     for (const subj of subjects) {
@@ -418,7 +399,6 @@ window.StudySpace.Data = (() => {
         for (const topic of mod.topics || []) {
           totalTopics += 1;
           if (topic.status === "Completed") completedTopics += 1;
-          if (topic.status === "In Progress") inProgressTopics += 1;
           allTopicEntries.push({
             subjectId: subj.id,
             subjectName: subj.name,
@@ -430,76 +410,23 @@ window.StudySpace.Data = (() => {
       }
     }
 
-    const overallPercent = totalTopics ? Math.round((completedTopics / totalTopics) * 100) : 0;
-    const today = getTodayISO();
-    const weeklyActivity = [];
-    for (let offset = -6; offset <= 0; offset++) {
-      const iso = getRelativeDateISO(offset);
-      const [y, m, d] = iso.split("-").map(Number);
-      const label = new Date(y, m - 1, d).toLocaleDateString("en-US", { weekday: "short" });
-
-      const topicCount = allTopicEntries.filter(
-        (e) => e.topic.status === "Completed" && e.topic.completedAt === iso
-      ).length;
-      const taskCount = (state.tasks || []).filter(
-        (t) => t.completed && t.completedAt === iso
-      ).length;
-
-      weeklyActivity.push({
-        dateISO: iso,
-        dayLabel: label,
-        isToday: iso === today,
-        count: topicCount + taskCount
-      });
-    }
-
     const continueLearning = [
       ...allTopicEntries.filter((e) => e.topic.status === "In Progress"),
       ...allTopicEntries.filter((e) => e.topic.status === "Not Started" && e.topic.importance === "High"),
       ...allTopicEntries.filter((e) => e.topic.status === "Not Started" && e.topic.importance !== "High")
     ].slice(0, 4);
 
-    const reminders = allTopicEntries
-      .filter((e) => e.topic.reminderDate && e.topic.status !== "Completed")
-      .map((e) => ({
-        kind: "Revision",
-        title: e.topic.name,
-        sub: `${e.subjectName} • ${e.moduleName}`,
-        date: e.topic.reminderDate,
-        subjectId: e.subjectId,
-        moduleId: e.moduleId
-      }));
-
-    const pendingTasks = (state.tasks || [])
-      .filter((t) => !t.completed)
-      .map((t) => ({
-        kind: "Task",
-        title: t.title,
-        sub: `${t.priority} Priority`,
-        date: t.dueDate
-      }));
-
-    const upcomingDeadlines = [...reminders, ...pendingTasks]
-      .sort((a, b) => (a.date || "9999").localeCompare(b.date || "9999"))
-      .slice(0, 5);
-
     return {
       totalSubjects: subjects.length,
       totalModules,
       totalTopics,
       completedTopics,
-      inProgressTopics,
-      remainingTopics: totalTopics - completedTopics,
-      overallPercent,
-      weeklyActivity,
       continueLearning,
-      upcomingDeadlines,
       allTopicEntries
     };
   }
 
   return {
-    getRelativeDateISO,
     getTodayISO,
     formatDisplayDate,
     uid,
