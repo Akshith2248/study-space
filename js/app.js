@@ -1,31 +1,52 @@
 /**
- * SemesterVerse – Main SPA Controller & Router
- * Top-navbar navigation: Home, My Subjects, My PDFs, Profile, plus guided #prep/* views.
+ * SemesterVerse – Main Application Controller & Router
  */
 
-(() => {
+window.StudySpace = window.StudySpace || {};
+
+document.addEventListener("DOMContentLoaded", async () => {
   const {
     getActiveUser,
     loadAcademicState,
-    saveAcademicState,
     logoutStudent,
-    uid
+    saveAcademicState
   } = window.StudySpace.Data;
+  const Academic = window.StudySpace.ViewsAcademic;
+  const Planner = window.StudySpace.ViewsPlanner;
 
-  const ViewsAcademic = window.StudySpace.ViewsAcademic;
-  const ViewsPrep = window.StudySpace.ViewsPrep;
-  const ViewsPlanner = window.StudySpace.ViewsPlanner;
+  const SIDEBAR_COLLAPSED_KEY = "semesterverse_sidebar_collapsed";
+  const THEME_KEY = "semesterverse_theme";
 
-  let activeProfile = null;
-  let academicState = null;
+  function getCurrentTheme() {
+    return document.documentElement.classList.contains("dark") ? "dark" : "light";
+  }
 
-  function esc(str) {
-    return String(str ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
+  function applyTheme(theme) {
+    const isDark = theme === "dark";
+    document.documentElement.classList.toggle("dark", isDark);
+    try {
+      localStorage.setItem(THEME_KEY, isDark ? "dark" : "light");
+    } catch {
+      // ignore storage access issues
+    }
+    const label = document.getElementById("themeToggleLabel");
+    const sideBtn = document.getElementById("themeToggleBtn");
+    const mobBtn = document.getElementById("mobileThemeToggle");
+    if (label) label.textContent = isDark ? "Light Mode" : "Dark Mode";
+    if (sideBtn) {
+      const nextMsg = isDark ? "Switch to light mode" : "Switch to dark mode";
+      sideBtn.setAttribute("aria-label", nextMsg);
+      sideBtn.setAttribute("title", nextMsg);
+    }
+    if (mobBtn) {
+      mobBtn.setAttribute("aria-label", isDark ? "Switch to light mode" : "Switch to dark mode");
+    }
+  }
+
+  function escapeHTML(str) {
+    const d = document.createElement("div");
+    d.textContent = str == null ? "" : String(str);
+    return d.innerHTML;
   }
 
   function showToast(message, type = "success") {
@@ -33,227 +54,218 @@
     if (!container) return;
     const el = document.createElement("div");
     el.className = `toast ${type}`;
-    el.innerHTML = `<span class="toast-dot"></span><span>${esc(message)}</span>`;
+    const dot = document.createElement("span");
+    dot.className = "toast-dot";
+    dot.setAttribute("aria-hidden", "true");
+    const text = document.createElement("span");
+    text.textContent = message;
+    el.appendChild(dot);
+    el.appendChild(text);
     container.appendChild(el);
-    setTimeout(() => el.remove(), 3400);
+    setTimeout(() => el.remove(), 3200);
   }
 
   function openModal(html) {
-    const backdrop = document.getElementById("modalBackdrop");
-    const card = document.getElementById("modalCard");
-    card.innerHTML = html;
-    backdrop.classList.add("show");
+    const overlay = document.getElementById("appModal");
+    const body = document.getElementById("appModalBody");
+    body.innerHTML = html;
+    overlay.classList.add("open");
   }
 
   function closeModal() {
-    document.getElementById("modalBackdrop").classList.remove("show");
+    document.getElementById("appModal")?.classList.remove("open");
   }
 
   function confirmAction(title, message, onConfirm) {
     openModal(`
       <div class="modal-header">
-        <h3>${esc(title)}</h3>
-        <button type="button" class="icon-btn" id="confirmCloseBtn">✕</button>
+        <h3>${escapeHTML(title)}</h3>
+        <button type="button" class="icon-btn" id="cClose" aria-label="Close modal">✕</button>
       </div>
-      <p style="font-size: 0.9rem; color: var(--text-secondary); margin-bottom: 18px;">${esc(message)}</p>
+      <p style="font-size: 0.9rem; color: var(--text-secondary);">${escapeHTML(message)}</p>
       <div class="modal-actions">
-        <button type="button" class="btn btn-secondary" id="confirmCancelBtn">Cancel</button>
-        <button type="button" class="btn btn-danger" id="confirmOkBtn">Confirm</button>
+        <button type="button" class="btn btn-secondary" id="cCancel">Cancel</button>
+        <button type="button" class="btn btn-danger" id="cProceed">Confirm</button>
       </div>
     `);
-    document.getElementById("confirmCloseBtn").onclick = closeModal;
-    document.getElementById("confirmCancelBtn").onclick = closeModal;
-    document.getElementById("confirmOkBtn").onclick = async () => {
+    document.getElementById("cClose").onclick = closeModal;
+    document.getElementById("cCancel").onclick = closeModal;
+    document.getElementById("cProceed").onclick = async () => {
       closeModal();
       await onConfirm();
     };
   }
 
-  async function mutateState(mutator) {
-    await mutator(academicState);
-    await saveAcademicState(activeProfile.uid, academicState);
-    renderRoute();
-  }
+  try {
+    let profile = await getActiveUser();
+    if (!profile) {
+      window.location.replace("login.html");
+      return;
+    }
 
-  function updateUserHeader() {
-    if (!activeProfile) return;
-    const avatarEl = document.getElementById("userAvatar");
-    const nameEl = document.getElementById("userName");
-    const yearEl = document.getElementById("userYearTag");
-    if (avatarEl) avatarEl.textContent = (activeProfile.name || "S").charAt(0).toUpperCase();
-    if (nameEl) nameEl.textContent = activeProfile.name;
-    if (yearEl) yearEl.textContent = `B.Tech • ${activeProfile.year || "2nd Year"}`;
-  }
+    let state = await loadAcademicState(profile.uid);
 
-  function navigate(route) {
-    const clean = String(route || "home").replace(/^#/, "");
-    window.location.hash = clean;
-  }
+    const appLayout = document.getElementById("appLayout");
+    const sidebar = document.getElementById("sidebar");
+    const backdrop = document.getElementById("sidebarBackdrop");
+    const toggleBtn = document.getElementById("menuToggle");
+    const collapseBtn = document.getElementById("sidebarCollapseBtn");
+    const viewRoot = document.getElementById("viewRoot");
 
-  function getRouteParts() {
-    const hash = window.location.hash.replace(/^#/, "").trim() || "home";
-    return hash.split("/").filter(Boolean);
-  }
+    // Restore desktop sidebar collapsed state
+    try {
+      if (localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1") {
+        appLayout?.classList.add("sidebar-collapsed");
+        collapseBtn?.setAttribute("aria-label", "Expand sidebar");
+        collapseBtn?.setAttribute("title", "Expand sidebar");
+      }
+    } catch {
+      // ignore storage access issues
+    }
 
-  function highlightNav(baseRoute) {
-    const mapped =
-      baseRoute === "materials"
-        ? "pdfs"
-        : baseRoute === "settings" || baseRoute === "notes"
-        ? "profile"
-        : baseRoute === "prep"
-        ? "home"
-        : baseRoute;
-    document.querySelectorAll(".sv-nav-link").forEach((link) => {
-      link.classList.toggle("active", link.dataset.route === mapped);
+    collapseBtn?.addEventListener("click", () => {
+      const collapsed = appLayout?.classList.toggle("sidebar-collapsed");
+      collapseBtn.setAttribute("aria-label", collapsed ? "Expand sidebar" : "Collapse sidebar");
+      collapseBtn.setAttribute("title", collapsed ? "Expand sidebar" : "Collapse sidebar");
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
     });
-  }
 
-  function openTopicNotesModal(subjectId, moduleId, topicId) {
-    const subject = (academicState.subjects || []).find((s) => s.id === subjectId);
-    const mod = subject?.modules?.find((m) => m.id === moduleId);
-    const topic = mod?.topics?.find((t) => t.id === topicId);
-    if (!topic) return;
+    function refreshSidebarProfile() {
+      document.getElementById("sidebarUserName").textContent = profile.name || "Student";
+      document.getElementById("sidebarAvatar").textContent = (profile.name || "S").charAt(0).toUpperCase();
+      document.getElementById("sidebarUserMeta").textContent = `B.Tech · ${profile.year || "2nd Year"}`;
+    }
 
-    openModal(`
-      <div class="modal-header">
-        <h3>Topic Notes &amp; Revision Reminder</h3>
-        <button type="button" class="icon-btn" id="tnClose">✕</button>
-      </div>
-      <p style="font-size: 0.84rem; color: var(--text-secondary); margin-bottom: 12px;">
-        <strong>${esc(topic.name)}</strong> (${esc(subject.name)} • ${esc(mod.name)})
-      </p>
-      <form id="topicNotesForm">
-        <div class="form-group">
-          <label for="tnText">Personal Study Notes</label>
-          <textarea id="tnText" class="textarea-control" rows="4" placeholder="Write key points, formulas, or exam hints...">${esc(topic.notes || "")}</textarea>
-        </div>
-        <div class="form-group">
-          <label for="tnReminder">Revision Reminder Date</label>
-          <input type="date" id="tnReminder" class="input-control" value="${esc(topic.reminderDate || "")}" />
-        </div>
-        <div class="modal-actions">
-          <button type="button" class="btn btn-secondary" id="tnCancel">Cancel</button>
-          <button type="submit" class="btn btn-primary">Save Notes</button>
-        </div>
-      </form>
-    `);
+    refreshSidebarProfile();
 
-    document.getElementById("tnClose").onclick = closeModal;
-    document.getElementById("tnCancel").onclick = closeModal;
-    document.getElementById("topicNotesForm").onsubmit = async (e) => {
-      e.preventDefault();
-      await mutateState((s) => {
-        const t = s.subjects
-          .find((x) => x.id === subjectId)
-          ?.modules.find((m) => m.id === moduleId)
-          ?.topics.find((y) => y.id === topicId);
-        if (t) {
-          t.notes = document.getElementById("tnText").value.trim();
-          t.reminderDate = document.getElementById("tnReminder").value;
-        }
-      });
-      closeModal();
-      showToast("Notes & reminder saved!");
+    applyTheme(getCurrentTheme());
+    const toggleTheme = (explicitTheme) => {
+      const next = explicitTheme || (getCurrentTheme() === "dark" ? "light" : "dark");
+      applyTheme(next);
+      if ((window.location.hash || "").startsWith("#settings")) {
+        renderRoute();
+      }
     };
-  }
 
-  function getContext() {
-    return {
-      profile: activeProfile,
-      state: academicState,
-      setProfile(updated) {
-        activeProfile = updated;
-        updateUserHeader();
+    document.getElementById("themeToggleBtn")?.addEventListener("click", () => toggleTheme());
+    document.getElementById("mobileThemeToggle")?.addEventListener("click", () => toggleTheme());
+    document.getElementById("logoutBtn").addEventListener("click", logoutStudent);
+
+    function closeMobileDrawer() {
+      sidebar?.classList.remove("open");
+      backdrop?.classList.remove("show");
+      toggleBtn?.setAttribute("aria-expanded", "false");
+    }
+
+    toggleBtn?.addEventListener("click", () => {
+      const isOpen = sidebar?.classList.toggle("open");
+      backdrop?.classList.toggle("show", Boolean(isOpen));
+      toggleBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+    });
+
+    backdrop?.addEventListener("click", closeMobileDrawer);
+
+    document.getElementById("appModal").addEventListener("click", (e) => {
+      if (e.target.id === "appModal") closeModal();
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        closeModal();
+        closeMobileDrawer();
+      }
+    });
+
+    async function mutateState(mutator) {
+      mutator(state);
+      state = await saveAcademicState(profile.uid, state);
+      renderRoute();
+    }
+
+    function navigate(route) {
+      window.location.hash = `#${route}`;
+      closeMobileDrawer();
+    }
+
+    const ctx = {
+      get profile() {
+        return profile;
       },
-      esc,
-      navigate,
-      mutateState,
+      setProfile(next) {
+        profile = next;
+        refreshSidebarProfile();
+        renderRoute();
+      },
+      get state() {
+        return state;
+      },
+      get theme() {
+        return getCurrentTheme();
+      },
+      setTheme: (next) => toggleTheme(next),
+      toggleTheme: () => toggleTheme(),
+      esc: escapeHTML,
       showToast,
       openModal,
       closeModal,
       confirmAction,
-      openTopicNotesModal,
-      openCreateGoalModal() {
-        ViewsAcademic.openAnalyzeMaterialsModal(getContext());
-      },
-      startTopicLearning(subjectId, moduleId, topicId) {
-        ViewsAcademic.launchChatGptForTopic(getContext(), subjectId, moduleId, topicId);
-      }
+      mutateState,
+      navigate,
+      rerender: () => renderRoute(),
+      openCreateGoalModal: () => Academic.openCreateGoalModal(ctx),
+      openUploadPdfModal: () => Academic.openUploadPdfModal(ctx),
+      startTopicLearning: (sid, mid, tid) => Academic.launchChatGptForTopic(ctx, sid, mid, tid)
     };
-  }
 
-  function renderRoute() {
-    const root = document.getElementById("pageContent");
-    if (!root || !academicState) return;
-
-    const parts = getRouteParts();
-    const base = parts[0] || "home";
-    highlightNav(base);
-    const ctx = getContext();
-
-    if (base === "home" || base === "dashboard") {
-      ViewsAcademic.renderDashboardView(root, ctx);
-    } else if (base === "prep") {
-      const activity = parts[1] || "qa";
-      const preSubjectId = parts[2] || null;
-      const preModuleId = parts[3] || null;
-      ViewsPrep.renderPrepView(root, ctx, activity, preSubjectId, preModuleId);
-    } else if (base === "subjects") {
-      if (parts[1] && parts[2] === "modules" && parts[3]) {
-        ViewsAcademic.renderModuleTopicsView(root, ctx, parts[1], parts[3]);
-      } else if (parts[1]) {
-        ViewsAcademic.renderSubjectDetailView(root, ctx, parts[1]);
-      } else {
-        ViewsAcademic.renderSubjectsView(root, ctx);
-      }
-    } else if (base === "pdfs" || base === "materials") {
-      ViewsAcademic.renderMaterialsView(root, ctx);
-    } else if (base === "notes") {
-      ViewsPlanner.renderNotesView(root, ctx);
-    } else if (base === "profile" || base === "settings") {
-      ViewsPlanner.renderSettingsView(root, ctx);
-    } else {
-      ViewsAcademic.renderDashboardView(root, ctx);
-    }
-  }
-
-  function initShellEvents() {
-    const navMenu = document.getElementById("topNavMenu");
-    const mobileMenuBtn = document.getElementById("mobileMenuBtn");
-
-    mobileMenuBtn?.addEventListener("click", () => {
-      navMenu?.classList.toggle("open");
-    });
-
-    document.querySelectorAll("[data-route]").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        if (btn.tagName === "A") e.preventDefault();
-        navigate(btn.dataset.route);
-        navMenu?.classList.remove("open");
+    function setActiveNav(baseRoute) {
+      document.querySelectorAll(".nav-link").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.route === baseRoute);
       });
-    });
+    }
 
-    document.getElementById("modalBackdrop")?.addEventListener("click", (e) => {
-      if (e.target.id === "modalBackdrop") closeModal();
+    function renderRoute() {
+      const hash = (window.location.hash || "#dashboard").replace(/^#/, "");
+      const parts = hash.split("/").filter(Boolean);
+      const rootRoute = parts[0] || "dashboard";
+
+      setActiveNav(rootRoute);
+
+      if (rootRoute === "subjects") {
+        if (parts.length >= 4 && parts[2] === "modules") {
+          Academic.renderModuleTopicsView(viewRoot, ctx, parts[1], parts[3]);
+        } else if (parts.length >= 2) {
+          Academic.renderSubjectDetailView(viewRoot, ctx, parts[1]);
+        } else {
+          Academic.renderSubjectsView(viewRoot, ctx);
+        }
+        return;
+      }
+
+      if (rootRoute === "materials") {
+        Academic.renderMaterialsView(viewRoot, ctx);
+      } else if (rootRoute === "settings") {
+        Planner.renderSettingsView(viewRoot, ctx);
+      } else {
+        setActiveNav("dashboard");
+        Academic.renderDashboardView(viewRoot, ctx);
+      }
+    }
+
+    document.querySelectorAll(".nav-link").forEach((btn) => {
+      btn.addEventListener("click", () => navigate(btn.dataset.route));
     });
 
     window.addEventListener("hashchange", renderRoute);
-  }
-
-  async function boot() {
-    const user = await getActiveUser();
-    if (!user) {
-      window.location.href = "login.html";
-      return;
-    }
-
-    activeProfile = user;
-    updateUserHeader();
-    academicState = await loadAcademicState(user.uid);
-    initShellEvents();
     renderRoute();
+  } catch (err) {
+    console.error(err);
+    const root = document.getElementById("viewRoot");
+    if (root) {
+      root.innerHTML = `<div class="card" style="border-color: var(--red-border); background: var(--red-bg); color: var(--red-accent);"><strong>Startup Error:</strong> ${escapeHTML(err?.message || String(err))}</div>`;
+    }
   }
-
-  document.addEventListener("DOMContentLoaded", boot);
-})();
+});

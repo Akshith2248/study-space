@@ -1,0 +1,8 @@
+{
+  "name": "StudySpace",
+  "description": "AI-Powered Academic Planner for organizing subjects, modules, syllabus PDFs, question banks, and revision notes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

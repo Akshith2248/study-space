@@ -1,9 +1,9 @@
 /**
- * SemesterVerse – Core Academic Views
- * 1. Home Page ("What do you want to study today?" + 4 Interactive Prep Cards + Recent Study PDFs + Academic Resources)
- * 2. Common Academic Material Upload & Analysis System (Device Multi-File, Website URL, Existing Resources + Editable Analysis Screen)
- * 3. My Subjects Drill-Down (Subjects -> Modules -> Topics + ChatGPT Learning + Notes)
- * 4. My PDFs Library (Generated PDFs + Uploaded Academic Materials)
+ * SemesterVerse – Academic Workspace Views
+ * 1. Dashboard (KPIs, Subject Progress, Weekly Activity, Pending Tasks, Deadlines, Recent Activity)
+ * 2. Subjects & Module Tasks + Topic Task Management (with live search & filtering)
+ * 3. Create Subject / Goal Modal (PDF Auto-Create & Manual)
+ * 4. Study Materials Library (Drag-and-drop upload, search & filter)
  */
 
 window.StudySpace = window.StudySpace || {};
@@ -20,926 +20,736 @@ window.StudySpace.ViewsAcademic = (() => {
     storeMaterialFile,
     uid
   } = window.StudySpace.Data;
-  const { extractDocumentContent, extractFromBase64Pdf } = window.StudySpace.PdfService;
+  const { extractPdfContent } = window.StudySpace.PdfService;
   const {
     buildChatGptLearningPrompt,
     buildChatGptUrl,
-    extractMaterialsViaBackend,
-    fetchUrlViaBackend
+    extractSyllabusViaBackend,
+    generateRevisionNotesViaBackend
   } = window.StudySpace.AiService;
-  const { generateAcademicPdf } = window.StudySpace.PdfGenerator;
+  const { downloadRevisionPdf } = window.StudySpace.PdfGenerator;
+  const {
+    getRecentGoals,
+    filterSubjects,
+    filterTopics,
+    filterMaterials
+  } = window.StudySpace.UiHelpers;
 
-  function impBadgeClass(imp) {
-    if (imp === "High") return "badge-high";
-    if (imp === "Medium") return "badge-medium";
-    return "badge-low";
+  let subjSearchQuery = "";
+  let subjStatusFilter = "all";
+  let topicSearchQuery = "";
+  let topicFilterMode = "all";
+  let matSearchQuery = "";
+  let matTypeFilter = "all";
+
+  function priorityTagClass(imp) {
+    if (imp === "High") return "red";
+    if (imp === "Medium") return "amber";
+    return "neutral";
   }
 
-  function statusBadgeClass(status) {
-    if (status === "Completed") return "badge-green";
-    if (status === "In Progress") return "badge-blue";
-    return "badge-neutral";
+  function statusTagClass(status) {
+    if (status === "Completed") return "green";
+    if (status === "In Progress") return "indigo";
+    return "neutral";
   }
 
-  function activityBadgeLabel(act) {
-    if (act === "qa") return "Question & Answers";
-    if (act === "topics") return "Topics";
-    if (act === "revision") return "Revision";
-    if (act === "important") return "Important Questions";
-    return "Study PDF";
+  function buildAcademicTag(profile) {
+    return `B.Tech · ${profile.year || "2nd Year"}`;
   }
 
-  function docTypeBadgeLabel(dt) {
-    if (dt === "question_bank") return "Question Bank";
-    if (dt === "syllabus") return "Official Syllabus";
-    if (dt === "past_paper") return "Previous Exam Paper";
-    if (dt === "url") return "Web Resource";
-    return "Study Material";
+  function renderTopbar(ctx, contextLabel, actionHtml = "") {
+    return `
+      <header class="workspace-topbar">
+        <div class="topbar-context">
+          <span>Workspace</span>
+          <span class="meta-sep">/</span>
+          <strong>${contextLabel}</strong>
+        </div>
+        <div class="topbar-actions">
+          ${actionHtml}
+        </div>
+      </header>
+    `;
   }
 
-  /* ============================================================================
-     1. HOME PAGE REDESIGN ("WHAT DO YOU WANT TO STUDY TODAY?")
-     ============================================================================ */
+  function pluralize(count, singular, plural) {
+    return `${count} ${count === 1 ? singular : plural || `${singular}s`}`;
+  }
+
+  const TRASH_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path><line x1="10" y1="11" x2="10" y2="17"></line><line x1="14" y1="11" x2="14" y2="17"></line></svg>`;
+
+  /* ==========================================================================
+     1. HOME / DASHBOARD VIEW (CLEAN OVERLAPPING GLASS COMPOSITION)
+     ========================================================================== */
   function renderDashboardView(root, ctx) {
-    const { profile, state, esc, navigate, mutateState, showToast } = ctx;
-    const recentPdfs = (state.generatedPdfs || []).slice(0, 5);
-    const materials = (state.materials || []).slice(0, 6);
+    const { profile, state, esc, navigate, openCreateGoalModal, openUploadPdfModal } = ctx;
+    const todayISO = getTodayISO();
+    const recentGoals = getRecentGoals(state, 4);
+    const featuredGoal = recentGoals[0] || null;
+    const otherRecent = recentGoals.slice(1);
 
     root.innerHTML = `
-      <!-- Welcome Section -->
-      <section class="sv-hero">
-        <div>
-          <span class="sv-hero-greeting">Welcome back, ${esc(profile.name)} • B.Tech ${esc(profile.year || "Student")}</span>
-          <h1>What do you want to study today?</h1>
-          <p>Analyze your syllabus, Question Bank, and study notes once — then prepare strictly module-by-module and download structured exam-ready PDFs.</p>
-        </div>
-        <div class="sv-hero-actions">
-          <button type="button" class="btn btn-primary" id="homeAnalyzeBtn">+ Upload &amp; Analyze Materials</button>
-          <button type="button" class="btn btn-soft-blue" id="homeSubjectsBtn">My Subjects (${(state.subjects || []).length})</button>
-        </div>
-      </section>
+      ${renderTopbar(ctx, "Home")}
 
-      <!-- Four Main Academic Preparation Cards -->
-      <section class="sv-prep-grid" aria-label="Academic Preparation Options">
-        <button type="button" class="sv-prep-card accent-blue" data-go-prep="qa">
-          <div>
-            <div class="sv-prep-card-top">
-              <div class="sv-prep-icon blue" aria-hidden="true">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
-                  <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
-                </svg>
-              </div>
-              <span class="sv-prep-tag">Module-Wise QB</span>
+      <div class="home-glass-stage">
+        <section class="home-hero-glass">
+          <div class="home-hero-layer" aria-hidden="true"></div>
+          <div class="home-hero-content">
+            <div class="welcome-kicker">${esc(buildAcademicTag(profile))} · <span class="tabular">${esc(formatDisplayDate(todayISO))}</span></div>
+            <h2>Welcome back, ${esc(profile.name)}</h2>
+            <p class="welcome-meta">
+              Upload a PDF to your study library or analyze a syllabus PDF to structure your next subject goal.
+            </p>
+            <div class="home-actions-row">
+              <button type="button" class="btn btn-glass" id="dashAddPdfBtn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="18" x2="12" y2="12"></line><polyline points="9 15 12 12 15 15"></polyline></svg>
+                Add PDF
+              </button>
+              <button type="button" class="btn btn-primary" id="dashAnalyzePdfBtn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><circle cx="11.5" cy="14.5" r="2.5"></circle><path d="M13.3 16.3 15 18"></path></svg>
+                Add PDF to Analyze
+              </button>
             </div>
-            <h3 style="margin-top: 14px;">QUESTION &amp; ANSWERS</h3>
-            <div class="sv-prep-subtitle">Get complete answers from your university Question Bank.</div>
-            <p class="sv-prep-desc">Generate detailed, marks-oriented answers (2M, 5M, 10M) strictly for your chosen module and Part A / B / C category.</p>
           </div>
-          <div class="sv-prep-footer">
-            <span>Open Question &amp; Answers</span>
-            <span>→</span>
-          </div>
-        </button>
+        </section>
 
-        <button type="button" class="sv-prep-card accent-purple" data-go-prep="topics">
-          <div>
-            <div class="sv-prep-card-top">
-              <div class="sv-prep-icon purple" aria-hidden="true">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M22 10v6M2 10l10-5 10 5-10 5z"></path>
-                  <path d="M6 12v5c3 3 9 3 12 0v-5"></path>
-                </svg>
-              </div>
-              <span class="sv-prep-tag">Basic • Medium • Advanced</span>
-            </div>
-            <h3 style="margin-top: 14px;">TOPICS</h3>
-            <div class="sv-prep-subtitle">Understand every concept, step by step.</div>
-            <p class="sv-prep-desc">Learn module-wise topics with adjustable explanation depth, structured workings, examples, diagrams, and exam points.</p>
-          </div>
-          <div class="sv-prep-footer">
-            <span>Explore Module Topics</span>
-            <span>→</span>
-          </div>
-        </button>
-
-        <button type="button" class="sv-prep-card accent-green" data-go-prep="revision">
-          <div>
-            <div class="sv-prep-card-top">
-              <div class="sv-prep-icon green" aria-hidden="true">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M12 20h9"></path>
-                  <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
-                </svg>
-              </div>
-              <span class="sv-prep-tag">Quick • Standard • Detailed</span>
-            </div>
-            <h3 style="margin-top: 14px;">REVISION</h3>
-            <div class="sv-prep-subtitle">Prepare smarter for your examinations.</div>
-            <p class="sv-prep-desc">Get important definitions, concepts, formulas, algorithms, diagrams, and concise revision notes for one selected module.</p>
-          </div>
-          <div class="sv-prep-footer">
-            <span>Build Module Revision</span>
-            <span>→</span>
-          </div>
-        </button>
-
-        <button type="button" class="sv-prep-card accent-indigo" data-go-prep="important">
-          <div>
-            <div class="sv-prep-card-top">
-              <div class="sv-prep-icon indigo" aria-hidden="true">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="10"></circle>
-                  <circle cx="12" cy="12" r="6"></circle>
-                  <circle cx="12" cy="12" r="2"></circle>
-                </svg>
-              </div>
-              <span class="sv-prep-tag">Part A &amp; Part B Only</span>
-            </div>
-            <h3 style="margin-top: 14px;">IMPORTANT QUESTIONS</h3>
-            <div class="sv-prep-subtitle">Focus on the most important examination questions.</div>
-            <p class="sv-prep-desc">Get carefully selected, non-repeated Part A and Part B questions with marks-aligned answers (Part C strictly excluded).</p>
-          </div>
-          <div class="sv-prep-footer">
-            <span>View Important Questions</span>
-            <span>→</span>
-          </div>
-        </button>
-      </section>
-
-      <!-- Lower Section: My Recent Study Materials + My Academic Resources -->
-      <section class="sv-home-lower">
-        <div class="card">
-          <div class="card-header">
+        <section class="recent-goal-overlap" aria-labelledby="recentGoalHeading">
+          <div class="card-header" style="margin-bottom: 14px;">
             <div>
-              <h3 class="card-title">My Recent Study Materials</h3>
-              <p class="card-subtitle">Recently generated module PDFs ready to preview or download.</p>
+              <h3 class="card-title" id="recentGoalHeading">Recent Goal</h3>
+              <p class="card-subtitle">Resume your latest subject progress</p>
             </div>
-            <button type="button" class="btn btn-secondary btn-sm" id="viewAllPdfsBtn">All PDFs</button>
+            ${
+              featuredGoal
+                ? `<span class="status-tag indigo mono">${esc(featuredGoal.code)}</span>`
+                : ""
+            }
           </div>
-          ${
-            recentPdfs.length === 0
-              ? `<div class="empty-state" style="padding: 24px 14px;">
-                  <p style="font-size: 0.86rem; color: var(--text-secondary);">No generated PDFs yet. Choose any of the four cards above to generate your first module PDF.</p>
-                </div>`
-              : `<div class="compact-list">
-                  ${recentPdfs
-                    .map(
-                      (p) => `
-                    <div class="compact-item">
-                      <div style="min-width: 0;">
-                        <div style="font-weight: 700; font-size: 0.87rem;">${esc(p.subjectName)} • ${esc(p.moduleName)}</div>
-                        <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 3px;">
-                          <span class="badge badge-purple">${esc(activityBadgeLabel(p.activity))}</span>
-                          <span style="font-size: 0.75rem; color: var(--text-secondary);">${esc(formatDisplayDate(p.generatedAt))}</span>
-                        </div>
-                      </div>
-                      <div style="display: flex; gap: 6px; flex-shrink: 0;">
-                        ${p.contentPayload ? `<button type="button" class="btn btn-secondary btn-sm" data-prev-pdf="${esc(p.id)}">Preview</button>` : ""}
-                        ${p.contentPayload ? `<button type="button" class="btn btn-soft-blue btn-sm" data-dl-pdf="${esc(p.id)}">Download</button>` : ""}
-                      </div>
-                    </div>`
-                    )
-                    .join("")}
-                </div>`
-          }
-        </div>
 
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h3 class="card-title">My Academic Resources</h3>
-              <p class="card-subtitle">Uploaded Question Banks, Syllabus files &amp; links.</p>
-            </div>
-            <button type="button" class="btn btn-soft-blue btn-sm" id="homeAddResourceBtn">+ Add Resource</button>
-          </div>
           ${
-            materials.length === 0
-              ? `<div class="empty-state" style="padding: 24px 14px;">
-                  <p style="font-size: 0.86rem; color: var(--text-secondary);">Upload PDF, DOCX, PPTX, TXT files or paste an academic URL to build your reusable study library.</p>
+            !featuredGoal
+              ? `<div class="recent-goal-empty">
+                  <h4>No recent goal yet</h4>
+                  <p>Use <strong>Add PDF to Analyze</strong> above to convert a syllabus PDF into module tasks and topics.</p>
                 </div>`
-              : `<div class="compact-list">
-                  ${materials
-                    .map(
-                      (m) => `
-                    <div class="compact-item">
-                      <div style="min-width: 0;">
-                        <div style="font-weight: 700; font-size: 0.86rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${esc(m.filename)}</div>
-                        <div style="display: flex; gap: 6px; align-items: center; margin-top: 3px;">
-                          <span class="badge badge-blue">${esc(docTypeBadgeLabel(m.docType))}</span>
-                          <span style="font-size: 0.74rem; color: var(--text-secondary);">${esc(m.subjectName || "General")}</span>
-                        </div>
+              : `<article class="recent-goal-featured">
+                  <div class="recent-goal-main">
+                    <div class="recent-goal-info">
+                      <h4>${esc(featuredGoal.name)}</h4>
+                      <div class="meta-row">
+                        <span class="tabular">${pluralize(featuredGoal.totalModules, "module")}</span>
+                        <span class="meta-sep">·</span>
+                        <span class="tabular">${featuredGoal.completedTopics}/${featuredGoal.totalTopics} topics completed</span>
+                        ${
+                          featuredGoal.latestModuleName
+                            ? `<span class="meta-sep">·</span><span>${esc(featuredGoal.latestModuleName)}</span>`
+                            : ""
+                        }
                       </div>
-                      <div style="display: flex; gap: 6px; flex-shrink: 0;">
-                        <button type="button" class="btn btn-secondary btn-sm" data-open-home-mat="${esc(m.id)}">Open</button>
-                        <button type="button" class="icon-btn delete" style="width: 30px; height: 30px;" data-del-home-mat="${esc(m.id)}" title="Delete">✕</button>
-                      </div>
-                    </div>`
-                    )
-                    .join("")}
-                </div>`
+                    </div>
+                    <button type="button" class="btn btn-soft-blue btn-sm" data-dash-open-subj="${esc(featuredGoal.id)}">
+                      Open Goal →
+                    </button>
+                  </div>
+                  <div class="recent-goal-progress">
+                    <div class="progress-bar-track" style="flex: 1;">
+                      <div class="progress-bar-fill ${featuredGoal.percent === 100 && featuredGoal.totalTopics > 0 ? "green" : ""}" style="width: ${featuredGoal.percent}%;"></div>
+                    </div>
+                    <span class="mono recent-goal-pct">${featuredGoal.percent}%</span>
+                  </div>
+                </article>
+                ${
+                  otherRecent.length > 0
+                    ? `<div class="recent-goal-more">
+                        ${otherRecent
+                          .map(
+                            (g) => `
+                            <button type="button" class="recent-goal-chip" data-dash-open-subj="${esc(g.id)}">
+                              <span class="recent-goal-chip-title">${esc(g.name)}</span>
+                              <span class="recent-goal-chip-meta mono">${esc(g.code)} · ${g.percent}%</span>
+                            </button>`
+                          )
+                          .join("")}
+                      </div>`
+                    : ""
+                }`
           }
-        </div>
-      </section>
+        </section>
+      </div>
     `;
 
-    root.querySelectorAll("[data-go-prep]").forEach((card) => {
-      card.addEventListener("click", () => navigate(`prep/${card.dataset.goPrep}`));
-    });
+    document.getElementById("dashAddPdfBtn")?.addEventListener("click", () => openUploadPdfModal());
+    document.getElementById("dashAnalyzePdfBtn")?.addEventListener("click", () => openCreateGoalModal());
 
-    document.getElementById("homeAnalyzeBtn")?.addEventListener("click", () => openAnalyzeMaterialsModal(ctx));
-    document.getElementById("homeAddResourceBtn")?.addEventListener("click", () => openAnalyzeMaterialsModal(ctx));
-    document.getElementById("homeSubjectsBtn")?.addEventListener("click", () => navigate("subjects"));
-    document.getElementById("viewAllPdfsBtn")?.addEventListener("click", () => navigate("pdfs"));
-
-    root.querySelectorAll("[data-prev-pdf]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const rec = (state.generatedPdfs || []).find((x) => x.id === btn.dataset.prevPdf);
-        if (rec?.contentPayload) window.StudySpace.ViewsPrep.openPreviewModal(rec.contentPayload, ctx);
-      });
-    });
-
-    root.querySelectorAll("[data-dl-pdf]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const rec = (state.generatedPdfs || []).find((x) => x.id === btn.dataset.dlPdf);
-        if (rec?.contentPayload) {
-          generateAcademicPdf(rec.contentPayload);
-          showToast("Downloaded A4 PDF!");
-        }
-      });
-    });
-
-    root.querySelectorAll("[data-open-home-mat]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const m = (state.materials || []).find((x) => x.id === btn.dataset.openHomeMat);
-        if (!m) return;
-        if (m.sourceUrl && !m.localStored && !m.storagePath) {
-          window.open(m.sourceUrl, "_blank", "noopener,noreferrer");
-          return;
-        }
-        const ok = await openMaterialFile(m);
-        if (!ok) showToast("File preview not available locally; re-upload if needed.", "warning");
-      });
-    });
-
-    root.querySelectorAll("[data-del-home-mat]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const m = (state.materials || []).find((x) => x.id === btn.dataset.delHomeMat);
-        if (!m) return;
-        await removeMaterialFile(m);
-        await mutateState((s) => {
-          s.materials = (s.materials || []).filter((x) => x.id !== m.id);
-        });
-        showToast("Resource removed.", "warning");
-      });
+    root.querySelectorAll("[data-dash-open-subj]").forEach((btn) => {
+      btn.addEventListener("click", () => navigate(`subjects/${btn.dataset.dashOpenSubj}`));
     });
   }
 
-  /* ============================================================================
-     2. COMMON ACADEMIC MATERIAL UPLOAD & ANALYSIS SYSTEM
-     ============================================================================ */
-  function normalizeQuestionFp(qText) {
-    return String(qText || "")
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, " ")
-      .replace(/\b(?:explain|discuss|describe|define|write|what|is|are|the|a|an|of|in|to|for|with|and|or)\b/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-  }
-
-  function openAnalyzeMaterialsModal(ctx, onSavedCallback) {
-    const { state, openModal, closeModal, showToast, mutateState, esc } = ctx;
+  /* ==========================================================================
+     CREATE SUBJECT / GOAL MODAL (PDF AUTO-CREATE | MANUAL)
+     ========================================================================== */
+  function openCreateGoalModal(ctx) {
+    const { profile, state, esc, openModal, closeModal, mutateState, showToast, navigate } = ctx;
+    const subjects = state.subjects || [];
     const savedMaterials = state.materials || [];
-    let activeTab = "device"; // device | url | existing
-    let pendingSources = [];
+    let modalExtraction = null;
+    let manualModules = [];
+    let pdfSourceMode = "device";
 
     openModal(`
       <div class="modal-header">
-        <div>
-          <h3>Academic Material Upload &amp; AI Analysis</h3>
-          <p style="font-size: 0.82rem; color: var(--text-secondary);">Provide Syllabus, Question Bank, or Notes via file upload, URL, or saved resources.</p>
-        </div>
-        <button type="button" class="icon-btn" id="amClose">✕</button>
+        <h3>Create Subject</h3>
+        <button type="button" class="icon-btn" id="cgClose" aria-label="Close modal">✕</button>
       </div>
 
-      <div class="tabs-bar" style="margin-bottom: 14px;">
-        <button type="button" class="tab-btn active" id="amTabDevice">Upload from Device</button>
-        <button type="button" class="tab-btn" id="amTabUrl">Website URL</button>
-        <button type="button" class="tab-btn" id="amTabExisting">Saved Resources (${savedMaterials.length})</button>
+      <div class="auth-tabs" style="margin-bottom: 16px;">
+        <button type="button" class="auth-tab active" id="cgTabPdf">Upload PDF (Auto-Create)</button>
+        <button type="button" class="auth-tab" id="cgTabManual">Create Manually</button>
       </div>
 
-      <!-- Option A: Device Upload -->
-      <div id="amPaneDevice">
-        <div class="form-group">
-          <label for="amDocTypeDevice">Document Role</label>
-          <select id="amDocTypeDevice" class="select-control">
-            <option value="auto">Auto-detect (Syllabus / Question Bank / Notes)</option>
-            <option value="syllabus">Official University Syllabus (Highest priority for modules)</option>
-            <option value="question_bank">Question Bank (Original questions &amp; marks)</option>
-            <option value="material">Study Material / Lecture Notes</option>
-            <option value="past_paper">Previous Examination Paper</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label for="amMultiFiles">Select File(s) — PDF, DOCX, DOC, PPTX, PPT, TXT</label>
-          <div class="upload-dropzone" style="padding: 18px;">
-            <input type="file" id="amMultiFiles" accept=".pdf,.docx,.doc,.pptx,.ppt,.txt" multiple class="input-control" />
-            <p style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 8px;">Select one or multiple files together (e.g., Syllabus PDF + QB PDF) for unified module extraction.</p>
-          </div>
-        </div>
-        <div style="display: flex; gap: 10px; justify-content: flex-end;">
-          <button type="button" class="btn btn-secondary" id="amCancelA">Cancel</button>
-          <button type="button" class="btn btn-primary" id="amAnalyzeDeviceBtn">Extract &amp; Analyze Materials</button>
-        </div>
-      </div>
+      <!-- Tab 1: Upload PDF & Auto-Create Subject -> Module Tasks -> Topics -->
+      <div id="cgPdfPane">
+        <p style="font-size: 0.84rem; color: var(--text-secondary); margin-bottom: 14px;">
+          Upload a Syllabus or Question Bank PDF and SemesterVerse will automatically structure the subject, module tasks, and topics.
+        </p>
 
-      <!-- Option B: Website URL -->
-      <div id="amPaneUrl" style="display: none;">
-        <div class="form-group">
-          <label for="amUrlInput">Public Study URL or PDF Link *</label>
-          <input type="url" id="amUrlInput" class="input-control" placeholder="https://university.edu/syllabus.pdf or notes link" />
-        </div>
-        <div class="form-group">
-          <label for="amUrlDocType">Content Type</label>
-          <select id="amUrlDocType" class="select-control">
-            <option value="url">Online Notes / Educational Article</option>
-            <option value="syllabus">Official Syllabus Link</option>
-            <option value="question_bank">Question Bank Link</option>
-          </select>
-        </div>
-        <div id="amUrlError" class="auth-alert" style="margin-bottom: 12px;"></div>
-        <div style="display: flex; gap: 10px; justify-content: flex-end;">
-          <button type="button" class="btn btn-secondary" id="amCancelB">Cancel</button>
-          <button type="button" class="btn btn-primary" id="amFetchUrlBtn">Fetch &amp; Analyze URL</button>
-        </div>
-      </div>
-
-      <!-- Option C: Existing Saved Resources -->
-      <div id="amPaneExisting" style="display: none;">
-        ${
-          savedMaterials.length === 0
-            ? `<div class="empty-state" style="padding: 20px;"><p>No saved resources yet. Upload a document or fetch a URL first.</p></div>`
-            : `<div class="compact-list" style="max-height: 240px; overflow-y: auto; margin-bottom: 14px;">
-                ${savedMaterials
-                  .map(
-                    (m, idx) => `
-                  <label class="compact-item" style="cursor: pointer;">
-                    <div style="display: flex; align-items: center; gap: 10px;">
-                      <input type="checkbox" class="am-saved-chk" value="${esc(m.id)}" ${idx === 0 ? "checked" : ""} />
-                      <div>
-                        <div style="font-weight: 700; font-size: 0.86rem;">${esc(m.filename)}</div>
-                        <div style="font-size: 0.75rem; color: var(--text-secondary);">${esc(docTypeBadgeLabel(m.docType))} • ${esc(m.subjectName || "General")}</div>
-                      </div>
-                    </div>
-                  </label>`
-                  )
-                  .join("")}
-              </div>
-              <div style="display: flex; gap: 10px; justify-content: flex-end;">
-                <button type="button" class="btn btn-secondary" id="amCancelC">Cancel</button>
-                <button type="button" class="btn btn-primary" id="amAnalyzeSavedBtn">Analyze Selected Resources</button>
-              </div>`
-        }
-      </div>
-
-      <div id="amStatusText" style="display: none; margin-top: 12px; font-size: 0.85rem; font-weight: 600; color: var(--purple-accent);"></div>
-    `);
-
-    const switchTab = (t) => {
-      activeTab = t;
-      document.getElementById("amTabDevice").classList.toggle("active", t === "device");
-      document.getElementById("amTabUrl").classList.toggle("active", t === "url");
-      document.getElementById("amTabExisting").classList.toggle("active", t === "existing");
-      document.getElementById("amPaneDevice").style.display = t === "device" ? "block" : "none";
-      document.getElementById("amPaneUrl").style.display = t === "url" ? "block" : "none";
-      document.getElementById("amPaneExisting").style.display = t === "existing" ? "block" : "none";
-    };
-
-    document.getElementById("amTabDevice").onclick = () => switchTab("device");
-    document.getElementById("amTabUrl").onclick = () => switchTab("url");
-    document.getElementById("amTabExisting").onclick = () => switchTab("existing");
-    document.getElementById("amClose").onclick = closeModal;
-    document.getElementById("amCancelA")?.addEventListener("click", closeModal);
-    document.getElementById("amCancelB")?.addEventListener("click", closeModal);
-    document.getElementById("amCancelC")?.addEventListener("click", closeModal);
-
-    const setStatus = (msg) => {
-      const el = document.getElementById("amStatusText");
-      if (!el) return;
-      el.style.display = msg ? "block" : "none";
-      el.textContent = msg || "";
-    };
-
-    const runAnalysisAndShowReview = async (sources, newlyCreatedMaterials) => {
-      setStatus("Analyzing document structure, module boundaries, topics, and questions...");
-      const analysis = await extractMaterialsViaBackend({ sources });
-
-      // Persist newly uploaded materials cleanly
-      if (newlyCreatedMaterials.length) {
-        await mutateState((s) => {
-          for (const mat of newlyCreatedMaterials) {
-            mat.subjectName = analysis.subjectName || mat.subjectName;
-            s.materials = [mat, ...(s.materials || []).filter((x) => x.id !== mat.id)];
-          }
-        });
-      }
-
-      renderAnalysisReviewScreen(ctx, analysis, onSavedCallback);
-    };
-
-    // Option A handler
-    document.getElementById("amAnalyzeDeviceBtn").onclick = async () => {
-      const files = Array.from(document.getElementById("amMultiFiles").files || []);
-      if (!files.length) {
-        showToast("Select at least one file (PDF, DOCX, DOC, PPTX, PPT, TXT).", "warning");
-        return;
-      }
-      const btn = document.getElementById("amAnalyzeDeviceBtn");
-      const docType = document.getElementById("amDocTypeDevice").value;
-      btn.disabled = true;
-
-      try {
-        const sources = [];
-        const newMats = [];
-        for (const file of files) {
-          setStatus(`Extracting text from ${file.name}...`);
-          const parsed = await extractDocumentContent(file);
-          const matId = uid("mat");
-          const matMeta = await storeMaterialFile(
-            {
-              id: matId,
-              filename: file.name,
-              docType,
-              subjectName: "Analyzing...",
-              extractedText: parsed.text.slice(0, 18000),
-              uploadedAt: new Date().toISOString()
-            },
-            file
-          );
-          newMats.push(matMeta);
-          sources.push({
-            text: parsed.text,
-            filename: file.name,
-            docType,
-            pageImages: parsed.pageImages || []
-          });
-        }
-        await runAnalysisAndShowReview(sources, newMats);
-      } catch (err) {
-        btn.disabled = false;
-        setStatus("");
-        showToast(err.message || "Could not extract file content.", "warning");
-      }
-    };
-
-    // Option B handler (Website URL)
-    document.getElementById("amFetchUrlBtn").onclick = async () => {
-      const urlVal = document.getElementById("amUrlInput").value.trim();
-      const docType = document.getElementById("amUrlDocType").value;
-      const errBox = document.getElementById("amUrlError");
-      const btn = document.getElementById("amFetchUrlBtn");
-      errBox.classList.remove("show");
-      errBox.textContent = "";
-
-      if (!urlVal) {
-        errBox.textContent = "Please enter a public website URL.";
-        errBox.classList.add("show");
-        return;
-      }
-
-      btn.disabled = true;
-      setStatus("Fetching academic URL safely via backend...");
-      const fetched = await fetchUrlViaBackend(urlVal);
-
-      if (!fetched.ok) {
-        btn.disabled = false;
-        setStatus("");
-        errBox.textContent = fetched.error || "Unable to access or parse this URL.";
-        errBox.classList.add("show");
-        return;
-      }
-
-      try {
-        let extractedText = "";
-        let filename = fetched.filename || fetched.title || urlVal;
-        let storedFile = null;
-
-        if (fetched.kind === "pdf" && fetched.pdfBase64) {
-          setStatus(`Parsing linked PDF (${filename})...`);
-          const parsedPdf = await extractFromBase64Pdf(fetched.pdfBase64, filename);
-          extractedText = parsedPdf.text;
-          storedFile = parsedPdf.file;
-        } else {
-          extractedText = fetched.text || "";
-        }
-
-        if (!extractedText || extractedText.trim().length < 25) {
-          btn.disabled = false;
-          setStatus("");
-          errBox.textContent = "The URL loaded but yielded too little readable text (it may require JavaScript login or contain only images). Please download and upload the file directly.";
-          errBox.classList.add("show");
-          return;
-        }
-
-        const matMeta = await storeMaterialFile(
-          {
-            id: uid("mat"),
-            filename,
-            docType,
-            sourceUrl: fetched.sourceUrl || urlVal,
-            subjectName: "Web Resource",
-            extractedText: extractedText.slice(0, 18000),
-            uploadedAt: new Date().toISOString()
-          },
-          storedFile
-        );
-
-        await runAnalysisAndShowReview(
-          [{ text: extractedText, filename, docType, pageImages: [] }],
-          [matMeta]
-        );
-      } catch (err) {
-        btn.disabled = false;
-        setStatus("");
-        errBox.textContent = err.message || "Failed to analyze fetched URL content.";
-        errBox.classList.add("show");
-      }
-    };
-
-    // Option C handler (Saved Resources)
-    document.getElementById("amAnalyzeSavedBtn")?.addEventListener("click", async () => {
-      const checkedIds = Array.from(document.querySelectorAll(".am-saved-chk:checked")).map((c) => c.value);
-      if (!checkedIds.length) {
-        showToast("Select at least one saved resource.", "warning");
-        return;
-      }
-      const btn = document.getElementById("amAnalyzeSavedBtn");
-      btn.disabled = true;
-
-      try {
-        const sources = [];
-        for (const mid of checkedIds) {
-          const mat = savedMaterials.find((x) => x.id === mid);
-          if (!mat) continue;
-          let text = mat.extractedText || "";
-          let pageImages = [];
-          if (!text) {
-            const blob = await getMaterialFileBlob(mat.id);
-            if (blob) {
-              const file = new File([blob], mat.filename, { type: blob.type || "application/pdf" });
-              const parsed = await extractDocumentContent(file);
-              text = parsed.text;
-              pageImages = parsed.pageImages || [];
-            }
-          }
-          if (text) {
-            sources.push({
-              text,
-              filename: mat.filename,
-              docType: mat.docType || "auto",
-              pageImages
-            });
-          }
-        }
-
-        if (!sources.length) {
-          btn.disabled = false;
-          showToast("No readable text found in selected saved files. Re-upload them if stored on another browser.", "warning");
-          return;
-        }
-        await runAnalysisAndShowReview(sources, []);
-      } catch (err) {
-        btn.disabled = false;
-        setStatus("");
-        showToast(err.message || "Could not analyze saved files.", "warning");
-      }
-    });
-  }
-
-  function renderAnalysisReviewScreen(ctx, analysis, onSavedCallback) {
-    const { openModal, closeModal, mutateState, showToast, esc, navigate } = ctx;
-    let modules = (analysis.modules || []).map((m, idx) => ({
-      moduleNumber: String(m.moduleNumber || idx + 1),
-      title: m.title || m.name || `Module ${idx + 1}`,
-      name: m.name || `Module ${m.moduleNumber || idx + 1}: ${m.title || `Module ${idx + 1}`}`,
-      topics: Array.isArray(m.topics) ? m.topics : [],
-      formulas: m.formulas || [],
-      algorithms: m.algorithms || [],
-      diagrams: m.diagrams || [],
-      rawExcerpt: m.rawExcerpt || "",
-      questionCount: m.questionCount || 0
-    }));
-    const questions = analysis.questions || [];
-    const dupFiles = analysis.duplicateFiles || [];
-
-    const drawReview = () => {
-      openModal(`
-        <div class="modal-header">
-          <div>
-            <h3>Academic Material Analysis Review</h3>
-            <p style="font-size: 0.82rem; color: var(--text-secondary);">Verify detected subject, module boundaries, topics &amp; Question Bank items before saving.</p>
-          </div>
-          <button type="button" class="icon-btn" id="arClose">✕</button>
-        </div>
-
-        ${
-          dupFiles.length
-            ? `<div class="preview-notice" style="margin-bottom: 12px;">Duplicate document skipped: ${esc(dupFiles.join(", "))}</div>`
-            : ""
-        }
-        ${
-          analysis.notice
-            ? `<div style="font-size: 0.82rem; color: var(--blue-accent); background: var(--blue-bg); border: 1px solid var(--blue-mid); padding: 9px 12px; border-radius: 9px; margin-bottom: 12px;">${esc(analysis.notice)}</div>`
-            : ""
-        }
-
-        <div class="form-grid" style="margin-bottom: 12px;">
+        <div class="form-grid">
           <div class="form-group">
-            <label for="arSubjectName">Detected Subject Name *</label>
-            <input type="text" id="arSubjectName" class="input-control" value="${esc(analysis.subjectName || "")}" required />
+            <label for="cgPdfType">PDF Type</label>
+            <select id="cgPdfType" class="select-control">
+              <option value="syllabus">Syllabus PDF (Auto-create Subject &amp; Modules)</option>
+              <option value="question_bank">Question Bank PDF</option>
+            </select>
           </div>
           <div class="form-group">
-            <label for="arSubjectCode">Subject Code</label>
-            <input type="text" id="arSubjectCode" class="input-control" value="${esc(analysis.subjectCode || "")}" placeholder="e.g., CS301" />
+            <label for="cgPdfTarget">Save To</label>
+            <select id="cgPdfTarget" class="select-control">
+              <option value="__new__">Auto-Create New Subject</option>
+              ${subjects.map((s) => `<option value="${esc(s.id)}">Add to: ${esc(s.name)}</option>`).join("")}
+            </select>
           </div>
         </div>
 
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-          <strong style="font-size: 0.9rem;">Detected Modules (${modules.length}) • ${questions.length} Extracted Questions</strong>
-          <button type="button" class="btn btn-soft-blue btn-sm" id="arAddModBtn">+ Add Module</button>
-        </div>
+        <div class="form-group">
+          <label>PDF Source</label>
+          <div class="auth-tabs" style="margin-bottom: 10px;">
+            <button type="button" class="auth-tab active" id="cgSrcDeviceBtn">Choose from Files</button>
+            <button type="button" class="auth-tab" id="cgSrcSavedBtn">Study Materials (${savedMaterials.length})</button>
+          </div>
 
-        <div style="max-height: 44vh; overflow-y: auto; padding-right: 4px;">
-          ${
-            modules.length === 0
-              ? `<div class="empty-state" style="padding: 18px;"><p>No modules detected automatically from headings. Click "+ Add Module" to define your module structure cleanly.</p></div>`
-              : modules
-                  .map(
-                    (m, idx) => `
-                <div class="sv-analysis-mod">
-                  <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                    <input type="text" class="input-control" style="width: 72px;" data-ar-mnum="${idx}" value="${esc(m.moduleNumber)}" title="Module Number" />
-                    <input type="text" class="input-control" style="flex: 1; min-width: 180px;" data-ar-mtitle="${idx}" value="${esc(m.title)}" title="Module Title" />
-                    <span class="badge badge-purple">${m.topics.length} Topics</span>
-                    <span class="badge badge-blue">${m.questionCount || questions.filter((q) => String(q.moduleNumber) === String(m.moduleNumber)).length} Questions</span>
-                    <button type="button" class="icon-btn delete" style="width: 30px; height: 30px;" data-ar-delmod="${idx}" title="Remove false module">✕</button>
-                  </div>
-                  <div class="sv-chip-list">
-                    ${m.topics
-                      .slice(0, 12)
-                      .map((t) => `<span class="sv-chip">${esc(t.name)}</span>`)
+          <div id="cgDeviceBox" class="upload-box" style="padding: 14px;">
+            <input type="file" id="cgPdfFile" accept=".pdf,application/pdf" class="input-control" />
+          </div>
+
+          <div id="cgSavedBox" style="display: none;">
+            ${
+              savedMaterials.length === 0
+                ? `<div style="padding: 12px; border-radius: 10px; background: var(--bg-page); border: 1px solid var(--border); font-size: 0.82rem; color: var(--text-secondary);">
+                    No PDFs saved in Study Materials yet. Switch to <strong>Choose from Files</strong> or upload one in Study Materials first.
+                  </div>`
+                : `<select id="cgSavedMaterialSelect" class="select-control">
+                    ${savedMaterials
+                      .map(
+                        (m) =>
+                          `<option value="${esc(m.id)}">${esc(m.filename)}${m.subjectName ? ` (${esc(m.subjectName)})` : ""}</option>`
+                      )
                       .join("")}
-                    ${m.topics.length > 12 ? `<span class="sv-chip">+${m.topics.length - 12} more</span>` : ""}
-                  </div>
-                </div>`
-                  )
-                  .join("")
-          }
+                  </select>`
+            }
+          </div>
+        </div>
+
+        <div id="cgPdfPreviewArea"></div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" id="cgPdfCancel">Cancel</button>
+          <button type="button" class="btn btn-primary" id="cgPdfAnalyzeBtn">Analyze PDF &amp; Create</button>
+        </div>
+      </div>
+
+      <!-- Tab 2: Manual Subject + Module Tasks -->
+      <form id="cgManualPane" style="display: none;">
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="cgManTitle">Subject Name *</label>
+            <input type="text" id="cgManTitle" class="input-control" placeholder="e.g., Computer Networks" required />
+          </div>
+          <div class="form-group">
+            <label for="cgManCode">Course Code (Optional)</label>
+            <input type="text" id="cgManCode" class="input-control" placeholder="e.g., CS502" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="cgManModInput">Add Module Tasks (Optional)</label>
+          <div style="display: flex; gap: 8px;">
+            <input type="text" id="cgManModInput" class="input-control" placeholder="e.g., Module 1: OSI Model & TCP/IP" />
+            <button type="button" class="btn btn-soft-blue btn-sm" id="cgManAddModBtn">+ Add Module</button>
+          </div>
+          <div id="cgManModList" style="margin-top: 8px; display: flex; flex-direction: column; gap: 6px;"></div>
         </div>
 
         <div class="modal-actions">
-          <button type="button" class="btn btn-secondary" id="arCancel">Cancel</button>
-          <button type="button" class="btn btn-primary" id="arSaveBtn">Save Structured Subject</button>
+          <button type="button" class="btn btn-secondary" id="cgManCancel">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Subject</button>
         </div>
-      `);
+      </form>
+    `);
 
-      document.getElementById("arClose").onclick = closeModal;
-      document.getElementById("arCancel").onclick = closeModal;
+    const tabPdf = document.getElementById("cgTabPdf");
+    const tabManual = document.getElementById("cgTabManual");
+    const pdfPane = document.getElementById("cgPdfPane");
+    const manPane = document.getElementById("cgManualPane");
 
-      document.querySelectorAll("[data-ar-mnum]").forEach((inp) => {
-        inp.oninput = () => {
-          const i = Number(inp.dataset.arMnum);
-          modules[i].moduleNumber = inp.value.trim();
+    document.getElementById("cgClose").onclick = closeModal;
+    document.getElementById("cgPdfCancel").onclick = closeModal;
+    document.getElementById("cgManCancel").onclick = closeModal;
+
+    tabPdf.onclick = () => {
+      tabPdf.classList.add("active");
+      tabManual.classList.remove("active");
+      pdfPane.style.display = "block";
+      manPane.style.display = "none";
+    };
+
+    tabManual.onclick = () => {
+      tabManual.classList.add("active");
+      tabPdf.classList.remove("active");
+      manPane.style.display = "block";
+      pdfPane.style.display = "none";
+    };
+
+    const srcDeviceBtn = document.getElementById("cgSrcDeviceBtn");
+    const srcSavedBtn = document.getElementById("cgSrcSavedBtn");
+    const deviceBox = document.getElementById("cgDeviceBox");
+    const savedBox = document.getElementById("cgSavedBox");
+
+    srcDeviceBtn.onclick = () => {
+      pdfSourceMode = "device";
+      srcDeviceBtn.classList.add("active");
+      srcSavedBtn.classList.remove("active");
+      deviceBox.style.display = "block";
+      savedBox.style.display = "none";
+    };
+
+    srcSavedBtn.onclick = () => {
+      pdfSourceMode = "saved";
+      srcSavedBtn.classList.add("active");
+      srcDeviceBtn.classList.remove("active");
+      savedBox.style.display = "block";
+      deviceBox.style.display = "none";
+    };
+
+    function renderManualMods() {
+      const el = document.getElementById("cgManModList");
+      if (!manualModules.length) {
+        el.innerHTML = `<span style="font-size: 0.78rem; color: var(--text-muted);">No module tasks added yet (you can add them inside the subject anytime).</span>`;
+        return;
+      }
+      el.innerHTML = manualModules
+        .map(
+          (m, i) => `
+          <div class="compact-item" style="padding: 8px 10px;">
+            <span style="font-size: 0.84rem; font-weight: 600;">${esc(m)}</span>
+            <button type="button" class="icon-btn delete" style="width: 28px; height: 28px;" data-rm-man-mod="${i}" aria-label="Remove module ${esc(m)}">✕</button>
+          </div>`
+        )
+        .join("");
+      el.querySelectorAll("[data-rm-man-mod]").forEach((b) => {
+        b.onclick = () => {
+          manualModules.splice(Number(b.dataset.rmManMod), 1);
+          renderManualMods();
         };
       });
-      document.querySelectorAll("[data-ar-mtitle]").forEach((inp) => {
-        inp.oninput = () => {
-          const i = Number(inp.dataset.arMtitle);
-          modules[i].title = inp.value.trim();
-        };
-      });
-      document.querySelectorAll("[data-ar-delmod]").forEach((btn) => {
-        btn.onclick = () => {
-          modules.splice(Number(btn.dataset.arDelmod), 1);
-          drawReview();
-        };
-      });
-      document.getElementById("arAddModBtn").onclick = () => {
-        const nextNum = String(modules.length + 1);
-        modules.push({
-          moduleNumber: nextNum,
-          title: `Module ${nextNum} Topics`,
-          topics: [],
-          formulas: [],
-          algorithms: [],
-          diagrams: [],
-          rawExcerpt: "",
-          questionCount: 0
+    }
+    renderManualMods();
+
+    document.getElementById("cgManAddModBtn").onclick = () => {
+      const inp = document.getElementById("cgManModInput");
+      const val = inp.value.trim();
+      if (!val) return;
+      manualModules.push(val);
+      inp.value = "";
+      renderManualMods();
+    };
+
+    manPane.onsubmit = async (e) => {
+      e.preventDefault();
+      const title = document.getElementById("cgManTitle").value.trim();
+      const code = document.getElementById("cgManCode").value.trim();
+      const extraMod = document.getElementById("cgManModInput").value.trim();
+      if (extraMod) manualModules.push(extraMod);
+      if (!title) return;
+
+      const newId = uid("subj");
+      await mutateState((s) => {
+        s.isSampleData = false;
+        s.subjects.unshift({
+          id: newId,
+          name: title,
+          code: code || "Subject",
+          createdAt: getTodayISO(),
+          modules: manualModules.map((mName) => ({
+            id: uid("mod"),
+            name: mName,
+            rawExcerpt: "",
+            topics: []
+          }))
         });
-        drawReview();
-      };
+      });
+      closeModal();
+      showToast("Subject created!");
+      navigate(`subjects/${newId}`);
+    };
 
-      document.getElementById("arSaveBtn").onclick = async () => {
-        const subjName = document.getElementById("arSubjectName").value.trim();
-        const subjCode = document.getElementById("arSubjectCode").value.trim();
-        if (!subjName) {
-          showToast("Please enter a subject name.", "warning");
-          return;
-        }
+    const analyzeBtn = document.getElementById("cgPdfAnalyzeBtn");
+    analyzeBtn.onclick = async () => {
+      if (modalExtraction) {
+        const finalName = document.getElementById("cgExtSubjName")?.value.trim() || modalExtraction.subject;
+        const targetId = document.getElementById("cgPdfTarget").value;
+        const replaceSample = document.getElementById("cgReplaceSample")?.checked;
 
-        let savedSubjectRef = null;
+        const preparedModules = (modalExtraction.modules || [])
+          .filter((m) => m.name && m.name.trim())
+          .map((m) => ({
+            id: uid("mod"),
+            name: m.name.trim(),
+            rawExcerpt: m.rawExcerpt || "",
+            topics: (m.topics || [])
+              .filter((t) => t.name && t.name.trim())
+              .slice(0, 20)
+              .map((t) => ({
+                id: uid("top"),
+                name: t.name.trim(),
+                subtopics: t.subtopics || [],
+                importance: t.importance || "Medium",
+                status: "Not Started",
+                completedAt: null,
+                syllabusContext: t.syllabusContext || "",
+                notes: "",
+                reminderDate: ""
+              }))
+          }));
+
+        let savedGoalId = targetId;
         await mutateState((s) => {
-          let targetSub = (s.subjects || []).find(
-            (x) =>
-              x.name.toLowerCase() === subjName.toLowerCase() ||
-              (subjCode && x.code && x.code.toLowerCase() === subjCode.toLowerCase())
-          );
-          if (!targetSub) {
-            targetSub = {
-              id: uid("subj"),
-              name: subjName,
-              code: subjCode,
-              createdAt: new Date().toISOString(),
-              modules: []
-            };
-            s.subjects.push(targetSub);
-          } else if (subjCode && !targetSub.code) {
-            targetSub.code = subjCode;
+          if (replaceSample && s.isSampleData) {
+            s.subjects = s.subjects.filter((x) => !x.isSample);
+            s.questions = s.questions.filter((q) => !q.id.startsWith("q_sample_"));
+            s.isSampleData = false;
           }
-
-          const modIdByNum = new Map();
-          for (const rm of modules) {
-            const mNum = String(rm.moduleNumber || "").trim();
-            const cleanTitle = String(rm.title || "").trim() || `Module ${mNum || "1"}`;
-            const fullName = cleanTitle.toLowerCase().startsWith("module")
-              ? cleanTitle
-              : `Module ${mNum}: ${cleanTitle}`;
-
-            let existingMod = targetSub.modules.find(
-              (em) =>
-                (mNum && String(em.moduleNumber) === mNum) ||
-                em.name.toLowerCase() === fullName.toLowerCase()
-            );
-
-            if (!existingMod) {
-              existingMod = {
-                id: uid("mod"),
-                moduleNumber: mNum,
-                name: fullName,
-                rawExcerpt: rm.rawExcerpt || "",
-                formulas: rm.formulas || [],
-                algorithms: rm.algorithms || [],
-                diagrams: rm.diagrams || [],
-                topics: []
-              };
-              targetSub.modules.push(existingMod);
-            } else {
-              existingMod.formulas = [...new Set([...(existingMod.formulas || []), ...(rm.formulas || [])])];
-              existingMod.algorithms = [...new Set([...(existingMod.algorithms || []), ...(rm.algorithms || [])])];
-              existingMod.diagrams = [...new Set([...(existingMod.diagrams || []), ...(rm.diagrams || [])])];
-            }
-
-            modIdByNum.set(mNum, existingMod.id);
-
-            for (const rt of rm.topics || []) {
-              const tName = typeof rt === "string" ? rt : rt.name;
-              if (!tName || existingMod.topics.length >= 25) continue;
-              const dupT = existingMod.topics.some((et) => et.name.toLowerCase() === tName.toLowerCase());
-              if (!dupT) {
-                existingMod.topics.push({
-                  id: uid("top"),
-                  name: tName,
-                  importance: rt.importance || "Medium",
-                  status: "Not Started",
-                  subtopics: Array.isArray(rt.subtopics) ? rt.subtopics : [],
-                  syllabusContext: rt.syllabusContext || "",
-                  sourceRef: rt.sourceRef || "",
-                  notes: "",
-                  reminderDate: ""
+          const existing = targetId !== "__new__" ? s.subjects.find((x) => x.id === targetId) : null;
+          if (existing) {
+            preparedModules.forEach((pm) => {
+              const match = existing.modules.find((em) => em.name.toLowerCase() === pm.name.toLowerCase());
+              if (match) {
+                pm.topics.forEach((pt) => {
+                  if (!match.topics.some((et) => et.name.toLowerCase() === pt.name.toLowerCase())) {
+                    match.topics.push(pt);
+                  }
                 });
+              } else {
+                existing.modules.push(pm);
               }
-            }
-          }
-
-          // Merge extracted questions with deduplication
-          const existingFp = new Set((s.questions || []).map((q) => normalizeQuestionFp(q.question)));
-          for (const q of questions) {
-            const fp = normalizeQuestionFp(q.question);
-            if (!fp || existingFp.has(fp)) continue;
-            existingFp.add(fp);
-            const matchedModId = modIdByNum.get(String(q.moduleNumber || "")) || targetSub.modules[0]?.id || "";
-            s.questions.push({
-              id: uid("q"),
-              subjectId: targetSub.id,
-              moduleId: matchedModId,
-              moduleNumber: q.moduleNumber || "",
-              moduleName: q.moduleName || "",
-              topicName: q.topicName || "",
-              question: q.question,
-              part: q.part || "Part B",
-              marks: q.marks || "5M",
-              sourceRef: q.sourceRef || "",
-              pageNumber: q.pageNumber || null,
-              frequency: q.frequency || 1
+            });
+            savedGoalId = existing.id;
+          } else {
+            savedGoalId = uid("subj");
+            s.subjects.unshift({
+              id: savedGoalId,
+              name: finalName,
+              code: modalExtraction.courseCode || "PDF",
+              createdAt: getTodayISO(),
+              modules: preparedModules
             });
           }
-          savedSubjectRef = targetSub;
+
+          const goalObj = s.subjects.find((x) => x.id === savedGoalId);
+          (modalExtraction.questions || []).forEach((q) => {
+            const matchedMod = goalObj?.modules.find(
+              (m) => m.name.toLowerCase().includes((q.moduleName || "").toLowerCase().slice(0, 10))
+            );
+            s.questions.push({
+              id: uid("q"),
+              subjectId: savedGoalId,
+              moduleId: matchedMod?.id || goalObj?.modules[0]?.id || "",
+              topicName: q.topicName || "General",
+              question: q.question,
+              marks: q.marks || "5M"
+            });
+          });
         });
 
         closeModal();
-        showToast(`Saved "${subjName}" with ${modules.length} module(s) & ${questions.length} questions!`);
-        if (typeof onSavedCallback === "function") {
-          onSavedCallback(savedSubjectRef);
-        } else {
-          navigate(`subjects/${savedSubjectRef.id}`);
+        showToast("Subject, module tasks & topics created!");
+        navigate(`subjects/${savedGoalId}`);
+        return;
+      }
+
+      const docType = document.getElementById("cgPdfType").value;
+      let pdfBlob = null;
+      let pdfFilename = "document.pdf";
+      let isFromSavedMaterials = false;
+
+      if (pdfSourceMode === "saved") {
+        const selectedId = document.getElementById("cgSavedMaterialSelect")?.value;
+        const mat = savedMaterials.find((m) => m.id === selectedId);
+        if (!mat) {
+          showToast("Please select a saved PDF from Study Materials.", "warning");
+          return;
         }
-      };
+        analyzeBtn.disabled = true;
+        analyzeBtn.textContent = "Loading Saved PDF...";
+        try {
+          pdfBlob = await getMaterialFileBlob(mat);
+        } catch (err) {
+          showToast(err.message || "Could not load saved PDF.", "warning");
+          analyzeBtn.disabled = false;
+          analyzeBtn.textContent = "Analyze PDF & Create";
+          return;
+        }
+        if (!pdfBlob) {
+          showToast("Saved PDF data was not found in browser storage.", "warning");
+          analyzeBtn.disabled = false;
+          analyzeBtn.textContent = "Analyze PDF & Create";
+          return;
+        }
+        pdfFilename = mat.filename;
+        isFromSavedMaterials = true;
+      } else {
+        const file = document.getElementById("cgPdfFile").files[0];
+        if (!file) {
+          showToast("Please select a PDF file first.", "warning");
+          return;
+        }
+        pdfBlob = file;
+        pdfFilename = file.name;
+      }
+
+      analyzeBtn.disabled = true;
+      analyzeBtn.textContent = "Analyzing PDF...";
+
+      try {
+        const parsed = await extractPdfContent(pdfBlob);
+        const extracted = await extractSyllabusViaBackend({
+          text: parsed.text,
+          filename: pdfFilename,
+          docType,
+          pageImages: parsed.pageImages
+        });
+
+        if (!isFromSavedMaterials) {
+          const matMeta = await storeMaterialFile(
+            profile.uid,
+            {
+              id: uid("mat"),
+              filename: pdfFilename,
+              docType,
+              docTypeLabel: docType === "question_bank" ? "Question Bank PDF" : "Syllabus PDF",
+              subjectName: extracted.subject,
+              uploadedAt: getTodayISO()
+            },
+            pdfBlob
+          );
+
+          await mutateState((s) => {
+            s.materials.unshift(matMeta);
+          });
+        }
+
+        modalExtraction = extracted;
+        const modCount = (extracted.modules || []).length;
+        const topCount = (extracted.modules || []).reduce((acc, m) => acc + (m.topics || []).length, 0);
+
+        document.getElementById("cgPdfPreviewArea").innerHTML = `
+          <div style="padding: 14px; border-radius: 12px; background: var(--primary-soft); border: 1px solid var(--primary-border);">
+            <div style="font-size: 0.82rem; font-weight: 700; color: var(--primary-hover); margin-bottom: 8px;">
+              Ready to Create: ${modCount} Module Tasks · ${topCount} Topics · ${(extracted.questions || []).length} Questions
+            </div>
+            <div class="form-group" style="margin-bottom: 8px;">
+              <label for="cgExtSubjName">Subject Name</label>
+              <input type="text" id="cgExtSubjName" class="input-control" value="${esc(extracted.subject || "")}" />
+            </div>
+            <div style="max-height: 130px; overflow-y: auto; font-size: 0.8rem; color: var(--text-primary);">
+              ${(extracted.modules || [])
+                .map((m) => `<div style="margin-bottom: 4px;"><strong>${esc(m.name)}</strong> (${(m.topics || []).length} topics)</div>`)
+                .join("")}
+            </div>
+          </div>
+        `;
+
+        analyzeBtn.disabled = false;
+        analyzeBtn.textContent = "Confirm & Save Subject";
+      } catch (err) {
+        showToast(err.message || "Could not parse PDF.", "warning");
+        analyzeBtn.disabled = false;
+        analyzeBtn.textContent = "Analyze PDF & Create";
+      }
     };
-
-    drawReview();
   }
 
-  function openCreateGoalModal(ctx) {
-    openAnalyzeMaterialsModal(ctx);
-  }
-
-  /* ============================================================================
-     3. MY SUBJECTS DRILL-DOWN & CHATGPT LEARNING
-     ============================================================================ */
+  /* ==========================================================================
+     2. SUBJECTS & TASKS VIEW
+     ========================================================================== */
   function renderSubjectsView(root, ctx) {
-    const { state, esc, navigate, mutateState, showToast } = ctx;
+    const { state, esc, navigate, mutateState, showToast, openCreateGoalModal } = ctx;
     const subjects = state.subjects || [];
 
     root.innerHTML = `
+      ${renderTopbar(ctx, "Subjects & Tasks")}
+
       <section class="page-header">
         <div class="page-title-group">
-          <h2>My Subjects</h2>
-          <p>Select a subject to inspect module boundaries, track topic progress, or launch exam preparation workflows.</p>
+          <h2>Subjects &amp; Tasks</h2>
+          <p>Organize each subject into module tasks and track topic-level completion.</p>
         </div>
-        <button type="button" class="btn btn-primary" id="subjAnalyzeBtn">+ Upload &amp; Analyze Materials</button>
+        <button type="button" class="btn btn-primary" id="addGoalMainBtn">+ Create Subject / Upload PDF</button>
       </section>
 
       ${
-        subjects.length === 0
-          ? `<div class="card empty-state" style="padding: 36px;">
-              <h4>No Subjects Added Yet</h4>
-              <p style="margin-bottom: 16px;">Upload your Syllabus PDF, Question Bank, or Notes to automatically structure your subjects &amp; modules.</p>
-              <button type="button" class="btn btn-primary" id="emptySubjBtn">Upload &amp; Analyze Materials</button>
+        subjects.length > 0
+          ? `<div class="filter-toolbar">
+              <div class="search-field">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                <input type="search" id="subjSearchInput" class="search-input" placeholder="Search subjects or course codes..." value="${esc(subjSearchQuery)}" aria-label="Search subjects" />
+              </div>
+              <div class="segmented-group" role="group" aria-label="Filter subjects by status">
+                <button type="button" class="seg-btn ${subjStatusFilter === "all" ? "active" : ""}" data-subj-filter="all">All (${subjects.length})</button>
+                <button type="button" class="seg-btn ${subjStatusFilter === "active" ? "active" : ""}" data-subj-filter="active">In Progress</button>
+                <button type="button" class="seg-btn ${subjStatusFilter === "completed" ? "active" : ""}" data-subj-filter="completed">Completed</button>
+              </div>
             </div>`
-          : `<div class="cards-grid">
-              ${subjects
-                .map((s) => {
-                  const st = getSubjectStats(s);
-                  const qCount = (state.questions || []).filter((q) => q.subjectId === s.id).length;
-                  return `
-                    <article class="card">
-                      <div class="card-header">
-                        <div>
-                          <h3 class="card-title">${esc(s.name)}</h3>
-                          <span class="card-subtitle">${s.code ? `${esc(s.code)} • ` : ""}${st.totalModules} Modules • ${qCount} QB Questions</span>
-                        </div>
-                        <span class="badge badge-purple">${st.percent}%</span>
-                      </div>
-                      <div class="progress-bar-track" style="margin-bottom: 14px;">
-                        <div class="progress-bar-fill purple" style="width: ${st.percent}%;"></div>
-                      </div>
-                      <div style="display: flex; justify-content: space-between; font-size: 0.82rem; color: var(--text-secondary); margin-bottom: 14px;">
-                        <span>${st.completedTopics} / ${st.totalTopics} Topics Done</span>
-                      </div>
-                      <div style="display: flex; gap: 8px;">
-                        <button type="button" class="btn btn-primary btn-sm" style="flex: 1;" data-open-subj="${esc(s.id)}">Open Modules</button>
-                        <button type="button" class="icon-btn delete" data-del-subj="${esc(s.id)}" title="Delete subject">✕</button>
-                      </div>
-                    </article>`;
-                })
-                .join("")}
-            </div>`
+          : ""
       }
+
+      <div id="subjectsGridContainer"></div>
     `;
 
-    document.getElementById("subjAnalyzeBtn")?.addEventListener("click", () => openAnalyzeMaterialsModal(ctx));
-    document.getElementById("emptySubjBtn")?.addEventListener("click", () => openAnalyzeMaterialsModal(ctx));
+    function renderGrid() {
+      const container = document.getElementById("subjectsGridContainer");
+      if (!container) return;
 
-    root.querySelectorAll("[data-open-subj]").forEach((b) => {
-      b.addEventListener("click", () => navigate(`subjects/${b.dataset.openSubj}`));
-    });
-    root.querySelectorAll("[data-del-subj]").forEach((b) => {
-      b.addEventListener("click", () => {
-        const sid = b.dataset.delSubj;
-        ctx.confirmAction("Delete Subject?", "This deletes all modules, topics, and linked questions for this subject.", async () => {
-          await mutateState((s) => {
-            s.subjects = s.subjects.filter((x) => x.id !== sid);
-            s.questions = (s.questions || []).filter((q) => q.subjectId !== sid);
-          });
-          showToast("Subject removed.", "warning");
+      if (subjects.length === 0) {
+        container.innerHTML = `
+          <div class="empty-state">
+            <div class="empty-state-icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
+            </div>
+            <h4>No subjects created yet</h4>
+            <p>Upload a Syllabus PDF to automatically generate module tasks and topics, or create a subject manually.</p>
+            <button type="button" class="btn btn-primary btn-sm" id="emptyCreateGoalBtn">+ Create Subject / Upload PDF</button>
+          </div>
+        `;
+        document.getElementById("emptyCreateGoalBtn")?.addEventListener("click", () => openCreateGoalModal());
+        return;
+      }
+
+      const filtered = filterSubjects(subjects, subjSearchQuery, subjStatusFilter);
+      if (filtered.length === 0) {
+        container.innerHTML = `
+          <div class="empty-state">
+            <h4>No matching subjects</h4>
+            <p>Try clearing your search query or switching the status filter.</p>
+            <button type="button" class="btn btn-secondary btn-sm" id="resetSubjFiltersBtn">Reset Filters</button>
+          </div>
+        `;
+        document.getElementById("resetSubjFiltersBtn")?.addEventListener("click", () => {
+          subjSearchQuery = "";
+          subjStatusFilter = "all";
+          ctx.rerender();
         });
+        return;
+      }
+
+      container.innerHTML = `
+        <div class="cards-grid">
+          ${filtered
+            .map((subj) => {
+              const st = getSubjectStats(subj);
+              const isAllDone = st.totalTopics > 0 && st.percent === 100;
+              return `
+                <article class="card card-hover" style="display: flex; flex-direction: column; justify-content: space-between; gap: 16px;">
+                  <div>
+                    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 10px;">
+                      <span class="mono" style="font-size: 0.78rem; font-weight: 600; color: var(--primary);">${esc(subj.code || "Subject")}</span>
+                      <button type="button" class="icon-btn delete" data-del-subj="${esc(subj.id)}" title="Delete subject" aria-label="Delete ${esc(subj.name)}">
+                        ${TRASH_SVG}
+                      </button>
+                    </div>
+                    <h3 style="font-size: 1.08rem; font-weight: 700; margin-bottom: 6px; letter-spacing: -0.015em;">${esc(subj.name)}</h3>
+                    <div class="meta-row">
+                      <span class="tabular">${pluralize(st.totalModules, "module")}</span>
+                      <span class="meta-sep">·</span>
+                      <span class="tabular">${st.completedTopics}/${st.totalTopics} topics completed</span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div style="display: flex; justify-content: space-between; font-size: 0.8rem; font-weight: 600; margin-bottom: 6px;">
+                      <span style="color: var(--text-secondary);">Progress</span>
+                      <span class="mono">${st.percent}%</span>
+                    </div>
+                    <div class="progress-bar-track" style="margin-bottom: 14px;">
+                      <div class="progress-bar-fill ${isAllDone ? "green" : ""}" style="width: ${st.percent}%;"></div>
+                    </div>
+                    <button type="button" class="btn btn-soft-blue" style="width: 100%;" data-open-subj="${esc(subj.id)}">
+                      Open Module Tasks →
+                    </button>
+                  </div>
+                </article>`;
+            })
+            .join("")}
+        </div>
+      `;
+
+      container.querySelectorAll("[data-open-subj]").forEach((btn) => {
+        btn.addEventListener("click", () => navigate(`subjects/${btn.dataset.openSubj}`));
+      });
+
+      container.querySelectorAll("[data-del-subj]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const sid = btn.dataset.delSubj;
+          const target = subjects.find((x) => x.id === sid);
+          if (!target) return;
+          ctx.confirmAction("Delete Subject?", `Delete "${target.name}" and all its module tasks and topics?`, async () => {
+            await mutateState((s) => {
+              s.subjects = s.subjects.filter((x) => x.id !== sid);
+              s.questions = s.questions.filter((q) => q.subjectId !== sid);
+            });
+            showToast("Subject deleted.", "warning");
+          });
+        });
+      });
+    }
+
+    renderGrid();
+
+    document.getElementById("addGoalTopBtn")?.addEventListener("click", () => openCreateGoalModal());
+    document.getElementById("addGoalMainBtn")?.addEventListener("click", () => openCreateGoalModal());
+
+    document.getElementById("subjSearchInput")?.addEventListener("input", (e) => {
+      subjSearchQuery = e.target.value;
+      renderGrid();
+    });
+
+    root.querySelectorAll("[data-subj-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        subjStatusFilter = btn.dataset.subjFilter;
+        root.querySelectorAll("[data-subj-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+        renderGrid();
       });
     });
   }
 
+  /* ==========================================================================
+     SUBJECT DETAIL VIEW (MODULE TASKS)
+     ========================================================================== */
   function renderSubjectDetailView(root, ctx, subjectId) {
     const { state, esc, navigate, mutateState, openModal, closeModal, showToast } = ctx;
     const subject = (state.subjects || []).find((s) => s.id === subjectId);
+
     if (!subject) {
       navigate("subjects");
       return;
@@ -949,52 +759,72 @@ window.StudySpace.ViewsAcademic = (() => {
     const modules = subject.modules || [];
 
     root.innerHTML = `
-      <div class="breadcrumb">
-        <button type="button" id="bcAllSubj">My Subjects</button>
-        <span>/</span>
-        <span>${esc(subject.name)}</span>
-      </div>
+      ${renderTopbar(
+        ctx,
+        `<button type="button" id="topBcSubjects" style="color: var(--primary); font-weight: 600;">Subjects</button> <span class="meta-sep">/</span> <span>${esc(subject.name)}</span>`,
+        `<button type="button" class="btn btn-secondary btn-sm" id="backToSubjTopBtn">← Subjects</button>`
+      )}
 
       <section class="page-header">
         <div class="page-title-group">
-          <h2>${esc(subject.name)}${subject.code ? ` (${esc(subject.code)})` : ""}</h2>
-          <p>${st.totalModules} Module(s) • ${st.completedTopics}/${st.totalTopics} Topics Completed (${st.percent}%)</p>
+          <h2>${esc(subject.name)}</h2>
+          <p class="tabular">
+            ${esc(subject.code || "Subject")} · ${pluralize(st.totalModules, "module task")} · ${st.completedTopics}/${st.totalTopics} topics completed (${st.percent}%)
+          </p>
         </div>
-        <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-          <button type="button" class="btn btn-soft-blue" id="sdAnalyzeBtn">+ Add Material to Subject</button>
-          <button type="button" class="btn btn-primary" id="sdAddModBtn">+ Add Module</button>
-        </div>
+        <button type="button" class="btn btn-primary" id="addModuleBtn">+ Add Module Task</button>
       </section>
+
+      <div class="card" style="margin-bottom: 20px;">
+        <div style="display: flex; justify-content: space-between; font-size: 0.86rem; font-weight: 600; margin-bottom: 8px;">
+          <span>Overall Subject Progress</span>
+          <span class="mono">${st.percent}%</span>
+        </div>
+        <div class="progress-bar-track">
+          <div class="progress-bar-fill ${st.percent === 100 && st.totalTopics > 0 ? "green" : ""}" style="width: ${st.percent}%;"></div>
+        </div>
+      </div>
 
       ${
         modules.length === 0
-          ? `<div class="card empty-state" style="padding: 30px;"><p>No modules yet. Add a module manually or analyze a syllabus PDF.</p></div>`
+          ? `<div class="empty-state">
+              <h4>No module tasks added yet</h4>
+              <p>Click "+ Add Module Task" to create a module and organize topics inside ${esc(subject.name)}.</p>
+              <button type="button" class="btn btn-primary btn-sm" id="emptyAddModBtn">+ Add Module Task</button>
+            </div>`
           : `<div class="cards-grid">
               ${modules
-                .map((m) => {
-                  const ms = getModuleStats(m);
-                  const mQs = (state.questions || []).filter((q) => q.subjectId === subject.id && q.moduleId === m.id).length;
+                .map((mod) => {
+                  const ms = getModuleStats(mod);
+                  const isDone = ms.percent === 100 && ms.total > 0;
+                  const statusTone = isDone ? "green" : ms.inProgress > 0 ? "indigo" : "neutral";
+                  const statusText = isDone ? "Completed" : ms.inProgress > 0 ? "In Progress" : "Module Task";
                   return `
-                    <article class="card">
-                      <div class="card-header">
-                        <div>
-                          <h3 class="card-title">${esc(m.name)}</h3>
-                          <span class="card-subtitle">${ms.total} Topics • ${mQs} QB Questions</span>
+                    <article class="card card-hover" style="display: flex; flex-direction: column; justify-content: space-between; gap: 14px;">
+                      <div>
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                          <span class="status-tag ${statusTone}">${statusText}</span>
+                          <button type="button" class="icon-btn delete" data-del-mod="${esc(mod.id)}" title="Delete module task" aria-label="Delete ${esc(mod.name)}">
+                            ${TRASH_SVG}
+                          </button>
                         </div>
-                        <span class="badge badge-green">${ms.percent}%</span>
+                        <h3 style="font-size: 1.02rem; font-weight: 700; margin-bottom: 6px;">${esc(mod.name)}</h3>
+                        <p class="tabular" style="font-size: 0.82rem; color: var(--text-secondary);">
+                          ${ms.completed} of ${ms.total} topics completed
+                        </p>
                       </div>
-                      <div class="progress-bar-track" style="margin-bottom: 12px;">
-                        <div class="progress-bar-fill green" style="width: ${ms.percent}%;"></div>
-                      </div>
-                      <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px;">
-                        <button type="button" class="btn btn-soft-blue btn-sm" data-prep-mod="qa|${esc(m.id)}">Q&amp;A</button>
-                        <button type="button" class="btn btn-soft-purple btn-sm" data-prep-mod="topics|${esc(m.id)}">Topics</button>
-                        <button type="button" class="btn btn-secondary btn-sm" data-prep-mod="revision|${esc(m.id)}">Revision</button>
-                        <button type="button" class="btn btn-secondary btn-sm" data-prep-mod="important|${esc(m.id)}">Imp. Qs</button>
-                      </div>
-                      <div style="display: flex; gap: 8px;">
-                        <button type="button" class="btn btn-primary btn-sm" style="flex: 1;" data-open-mod="${esc(m.id)}">View Topic Checklist</button>
-                        <button type="button" class="icon-btn delete" data-del-mod="${esc(m.id)}" title="Delete module">✕</button>
+
+                      <div>
+                        <div style="display: flex; justify-content: space-between; font-size: 0.78rem; font-weight: 600; margin-bottom: 6px;">
+                          <span style="color: var(--text-secondary);">Module Progress</span>
+                          <span class="mono">${ms.percent}%</span>
+                        </div>
+                        <div class="progress-bar-track" style="margin-bottom: 14px;">
+                          <div class="progress-bar-fill ${isDone ? "green" : "violet"}" style="width: ${ms.percent}%;"></div>
+                        </div>
+                        <button type="button" class="btn btn-soft-purple" style="width: 100%;" data-open-mod="${esc(mod.id)}">
+                          Open Topics (${ms.total}) →
+                        </button>
                       </div>
                     </article>`;
                 })
@@ -1003,23 +833,20 @@ window.StudySpace.ViewsAcademic = (() => {
       }
     `;
 
-    document.getElementById("bcAllSubj")?.addEventListener("click", () => navigate("subjects"));
-    document.getElementById("sdAnalyzeBtn")?.addEventListener("click", () => openAnalyzeMaterialsModal(ctx));
-
-    document.getElementById("sdAddModBtn")?.addEventListener("click", () => {
+    const openAddModModal = () => {
       openModal(`
         <div class="modal-header">
-          <h3>Add Module to ${esc(subject.name)}</h3>
-          <button type="button" class="icon-btn" id="mClose">✕</button>
+          <h3>Add Module Task</h3>
+          <button type="button" class="icon-btn" id="mClose" aria-label="Close modal">✕</button>
         </div>
         <form id="newModForm">
           <div class="form-group">
-            <label for="newModName">Module Name *</label>
-            <input type="text" id="newModName" class="input-control" placeholder="e.g., Module 1: Relational Model" required />
+            <label for="newModName">Module Task Name *</label>
+            <input type="text" id="newModName" class="input-control" placeholder="e.g., Module 3: Transactions & Concurrency" required />
           </div>
           <div class="modal-actions">
             <button type="button" class="btn btn-secondary" id="mCancel">Cancel</button>
-            <button type="submit" class="btn btn-primary">Add Module</button>
+            <button type="submit" class="btn btn-primary">Add Module Task</button>
           </div>
         </form>
       `);
@@ -1032,43 +859,45 @@ window.StudySpace.ViewsAcademic = (() => {
         await mutateState((s) => {
           const sub = s.subjects.find((x) => x.id === subjectId);
           if (sub) {
-            sub.modules.push({ id: uid("mod"), moduleNumber: String(sub.modules.length + 1), name, rawExcerpt: "", topics: [] });
+            sub.modules.push({ id: uid("mod"), name, rawExcerpt: "", topics: [] });
           }
         });
         closeModal();
-        showToast("Module added!");
+        showToast("Module task added!");
       };
-    });
+    };
+
+    document.getElementById("topBcSubjects")?.addEventListener("click", () => navigate("subjects"));
+    document.getElementById("backToSubjTopBtn")?.addEventListener("click", () => navigate("subjects"));
+    document.getElementById("addModuleBtn").addEventListener("click", openAddModModal);
+    document.getElementById("emptyAddModBtn")?.addEventListener("click", openAddModModal);
 
     root.querySelectorAll("[data-open-mod]").forEach((btn) => {
       btn.addEventListener("click", () => navigate(`subjects/${subjectId}/modules/${btn.dataset.openMod}`));
     });
 
-    root.querySelectorAll("[data-prep-mod]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const [act, modId] = btn.dataset.prepMod.split("|");
-        navigate(`prep/${act}/${subjectId}/${modId}`);
-      });
-    });
-
     root.querySelectorAll("[data-del-mod]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const mid = btn.dataset.delMod;
-        ctx.confirmAction("Delete Module?", "Remove this module and all its topics?", async () => {
+        ctx.confirmAction("Delete Module Task?", "Remove this module task and all its topics?", async () => {
           await mutateState((s) => {
             const sub = s.subjects.find((x) => x.id === subjectId);
             if (sub) sub.modules = sub.modules.filter((m) => m.id !== mid);
           });
-          showToast("Module deleted.", "warning");
+          showToast("Module task deleted.", "warning");
         });
       });
     });
   }
 
+  /* ==========================================================================
+     MODULE TOPICS VIEW (TASK MANAGEMENT + REVISION PDF)
+     ========================================================================== */
   function renderModuleTopicsView(root, ctx, subjectId, moduleId) {
-    const { state, esc, navigate, mutateState, openModal, closeModal, showToast, startTopicLearning, openTopicNotesModal } = ctx;
+    const { state, esc, navigate, mutateState, openModal, closeModal, showToast, startTopicLearning } = ctx;
     const subject = (state.subjects || []).find((s) => s.id === subjectId);
     const mod = subject?.modules?.find((m) => m.id === moduleId);
+
     if (!subject || !mod) {
       navigate("subjects");
       return;
@@ -1076,325 +905,643 @@ window.StudySpace.ViewsAcademic = (() => {
 
     const ms = getModuleStats(mod);
     const topics = mod.topics || [];
-    const modQuestions = (state.questions || []).filter((q) => q.subjectId === subjectId && q.moduleId === moduleId);
+    const modQuestions = (state.questions || []).filter(
+      (q) => q.subjectId === subjectId && (!q.moduleId || q.moduleId === moduleId)
+    );
 
     root.innerHTML = `
-      <div class="breadcrumb">
-        <button type="button" id="bcSubjects">My Subjects</button>
-        <span>/</span>
-        <button type="button" id="bcSubject">${esc(subject.name)}</button>
-        <span>/</span>
-        <span>${esc(mod.name)}</span>
-      </div>
+      ${renderTopbar(
+        ctx,
+        `<button type="button" id="topBcSubjs" style="color: var(--primary); font-weight: 600;">Subjects</button> <span class="meta-sep">/</span> <button type="button" id="topBcSubj" style="color: var(--primary); font-weight: 600;">${esc(subject.name)}</button> <span class="meta-sep">/</span> <span>${esc(mod.name)}</span>`,
+        `<button type="button" class="btn btn-secondary btn-sm" id="backToSubjDetailBtn">← ${esc(subject.name)}</button>`
+      )}
 
       <section class="page-header">
         <div class="page-title-group">
           <h2>${esc(mod.name)}</h2>
-          <p>${ms.completed} of ${ms.total} topics completed (${ms.percent}%) • ${modQuestions.length} Question Bank items</p>
+          <p class="tabular">
+            ${ms.completed} of ${pluralize(ms.total, "topic")} completed (${ms.percent}%) · ${pluralize(modQuestions.length, "question bank item")} linked
+          </p>
         </div>
         <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-          <button type="button" class="btn btn-soft-purple" id="modGoRevisionBtn">Open Revision PDF</button>
+          <button type="button" class="btn btn-soft-purple" id="genRevisionPdfBtn">Generate Revision PDF</button>
           <button type="button" class="btn btn-primary" id="addTopicBtn">+ Add Topic</button>
         </div>
       </section>
 
+      <div class="card" style="margin-bottom: 20px;">
+        <div style="display: flex; justify-content: space-between; font-size: 0.85rem; font-weight: 600; margin-bottom: 8px;">
+          <span>Module Completion</span>
+          <span class="mono">${ms.percent}% (${ms.completed}/${ms.total})</span>
+        </div>
+        <div class="progress-bar-track">
+          <div class="progress-bar-fill green" style="width: ${ms.percent}%;"></div>
+        </div>
+      </div>
+
       ${
-        topics.length === 0
-          ? `<div class="empty-state">
-              <h4>No topics inside this module yet</h4>
-              <p>Click "+ Add Topic" to add topics for ${esc(mod.name)}.</p>
+        topics.length > 0
+          ? `<div class="filter-toolbar">
+              <div class="search-field">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                <input type="search" id="topicSearchInput" class="search-input" placeholder="Search topics or subtopics..." value="${esc(topicSearchQuery)}" aria-label="Search topics" />
+              </div>
+              <div class="segmented-group" role="group" aria-label="Filter topics">
+                <button type="button" class="seg-btn ${topicFilterMode === "all" ? "active" : ""}" data-top-filter="all">All (${topics.length})</button>
+                <button type="button" class="seg-btn ${topicFilterMode === "pending" ? "active" : ""}" data-top-filter="pending">Pending</button>
+                <button type="button" class="seg-btn ${topicFilterMode === "in_progress" ? "active" : ""}" data-top-filter="in_progress">In Progress</button>
+                <button type="button" class="seg-btn ${topicFilterMode === "completed" ? "active" : ""}" data-top-filter="completed">Completed</button>
+                <button type="button" class="seg-btn ${topicFilterMode === "high" ? "active" : ""}" data-top-filter="high">High Priority</button>
+              </div>
             </div>`
-          : `<div class="topic-list">
-              ${topics
-                .map((topic) => {
-                  const isDone = topic.status === "Completed";
-                  return `
-                    <article class="topic-card ${isDone ? "completed" : ""}">
-                      <div class="topic-main">
-                        <button type="button" class="check-btn ${isDone ? "checked" : ""}" data-toggle-topic="${esc(topic.id)}" title="Mark as Completed">
-                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                        </button>
-                        <div>
-                          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                            <span class="topic-title">${esc(topic.name)}</span>
-                            <span class="badge ${impBadgeClass(topic.importance)}">${esc(topic.importance)}</span>
-                            <span class="badge ${statusBadgeClass(topic.status)}">${isDone ? "✓ Completed" : esc(topic.status)}</span>
-                            ${topic.reminderDate ? `<span class="badge badge-purple">Revise: ${esc(formatDisplayDate(topic.reminderDate))}</span>` : ""}
-                          </div>
-                          ${topic.subtopics?.length ? `<div class="topic-subtopics">Subtopics: ${esc(topic.subtopics.join(" • "))}</div>` : ""}
-                          ${topic.notes ? `<div class="topic-subtopics" style="color: var(--blue-accent);">Note: ${esc(topic.notes)}</div>` : ""}
-                        </div>
-                      </div>
-                      <div class="topic-controls">
-                        <select class="compact-select" data-imp-topic="${esc(topic.id)}">
-                          <option value="High" ${topic.importance === "High" ? "selected" : ""}>High</option>
-                          <option value="Medium" ${topic.importance === "Medium" ? "selected" : ""}>Medium</option>
-                          <option value="Low" ${topic.importance === "Low" ? "selected" : ""}>Low</option>
-                        </select>
-                        <select class="compact-select" data-status-topic="${esc(topic.id)}">
-                          <option value="Not Started" ${topic.status === "Not Started" ? "selected" : ""}>Not Started</option>
-                          <option value="In Progress" ${topic.status === "In Progress" ? "selected" : ""}>In Progress</option>
-                          <option value="Completed" ${topic.status === "Completed" ? "selected" : ""}>Completed</option>
-                        </select>
-                        <button type="button" class="btn btn-secondary btn-sm" data-note-topic="${esc(topic.id)}">Notes</button>
-                        <button type="button" class="btn btn-primary btn-sm" data-start-learn="${esc(topic.id)}">ChatGPT</button>
-                        <button type="button" class="icon-btn delete" data-del-topic="${esc(topic.id)}" title="Delete">✕</button>
-                      </div>
-                    </article>`;
-                })
-                .join("")}
-            </div>`
+          : ""
       }
+
+      <div id="topicsListContainer"></div>
     `;
 
-    document.getElementById("bcSubjects").addEventListener("click", () => navigate("subjects"));
-    document.getElementById("bcSubject").addEventListener("click", () => navigate(`subjects/${subjectId}`));
-    document.getElementById("modGoRevisionBtn").addEventListener("click", () => navigate(`prep/revision/${subjectId}/${moduleId}`));
+    function renderTopicsList() {
+      const container = document.getElementById("topicsListContainer");
+      if (!container) return;
 
-    document.getElementById("addTopicBtn").addEventListener("click", () => {
+      if (topics.length === 0) {
+        container.innerHTML = `
+          <div class="empty-state">
+            <h4>No topics inside this module yet</h4>
+            <p>Click "+ Add Topic" to add study topics, priorities, and due dates for ${esc(mod.name)}.</p>
+            <button type="button" class="btn btn-primary btn-sm" id="emptyAddTopicBtn">+ Add Topic</button>
+          </div>
+        `;
+        document.getElementById("emptyAddTopicBtn")?.addEventListener("click", openAddTopicModal);
+        return;
+      }
+
+      const filtered = filterTopics(topics, topicSearchQuery, topicFilterMode);
+      if (filtered.length === 0) {
+        container.innerHTML = `
+          <div class="empty-state">
+            <h4>No matching topics</h4>
+            <p>Adjust your search text or filter tabs to see topics.</p>
+            <button type="button" class="btn btn-secondary btn-sm" id="resetTopicFilterBtn">Reset Filters</button>
+          </div>
+        `;
+        document.getElementById("resetTopicFilterBtn")?.addEventListener("click", () => {
+          topicSearchQuery = "";
+          topicFilterMode = "all";
+          ctx.rerender();
+        });
+        return;
+      }
+
+      container.innerHTML = `
+        <div class="topic-list">
+          ${filtered
+            .map((topic) => {
+              const isDone = topic.status === "Completed";
+              return `
+                <article class="topic-card ${isDone ? "completed" : ""}">
+                  <div class="topic-main">
+                    <button
+                      type="button"
+                      class="check-btn ${isDone ? "checked" : ""}"
+                      data-toggle-topic="${esc(topic.id)}"
+                      title="Mark as Completed"
+                      aria-label="Mark ${esc(topic.name)} as completed"
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                    </button>
+
+                    <div style="min-width: 0; flex: 1;">
+                      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <span class="topic-title">${esc(topic.name)}</span>
+                        <span class="status-tag ${priorityTagClass(topic.importance)}">${esc(topic.importance)} priority</span>
+                        <span class="status-tag ${statusTagClass(topic.status)}">${isDone ? "Completed" : esc(topic.status)}</span>
+                      </div>
+
+                      <div class="meta-row" style="margin-top: 4px;">
+                        ${
+                          topic.reminderDate
+                            ? `<span class="tabular">Due ${esc(formatDisplayDate(topic.reminderDate))}</span>`
+                            : `<span>No due date</span>`
+                        }
+                        ${
+                          topic.subtopics?.length
+                            ? `<span class="meta-sep">·</span><span>${esc(topic.subtopics.join(" · "))}</span>`
+                            : ""
+                        }
+                      </div>
+
+                    </div>
+                  </div>
+
+                  <div class="topic-controls">
+                    <select class="compact-select" data-imp-topic="${esc(topic.id)}" aria-label="Importance level for ${esc(topic.name)}">
+                      <option value="High" ${topic.importance === "High" ? "selected" : ""}>High</option>
+                      <option value="Medium" ${topic.importance === "Medium" ? "selected" : ""}>Medium</option>
+                      <option value="Low" ${topic.importance === "Low" ? "selected" : ""}>Low</option>
+                    </select>
+
+                    <select class="compact-select" data-status-topic="${esc(topic.id)}" aria-label="Completion status for ${esc(topic.name)}">
+                      <option value="Not Started" ${topic.status === "Not Started" ? "selected" : ""}>Not Started</option>
+                      <option value="In Progress" ${topic.status === "In Progress" ? "selected" : ""}>In Progress</option>
+                      <option value="Completed" ${topic.status === "Completed" ? "selected" : ""}>Completed</option>
+                    </select>
+
+                    <button type="button" class="btn btn-primary btn-sm" data-start-learn="${esc(topic.id)}">Start Learning</button>
+                    <button type="button" class="icon-btn delete" data-del-topic="${esc(topic.id)}" title="Delete topic" aria-label="Delete ${esc(topic.name)}">
+                      ${TRASH_SVG}
+                    </button>
+                  </div>
+                </article>`;
+            })
+            .join("")}
+        </div>
+      `;
+
+      container.querySelectorAll("[data-toggle-topic]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const tid = btn.dataset.toggleTopic;
+          await mutateState((s) => {
+            const t = s.subjects.find((x) => x.id === subjectId)?.modules.find((m) => m.id === moduleId)?.topics.find((y) => y.id === tid);
+            if (t) {
+              const nextDone = t.status !== "Completed";
+              t.status = nextDone ? "Completed" : "Not Started";
+              t.completedAt = nextDone ? getTodayISO() : null;
+            }
+          });
+          showToast("Topic progress updated!");
+        });
+      });
+
+      container.querySelectorAll("[data-imp-topic]").forEach((sel) => {
+        sel.addEventListener("change", async () => {
+          const tid = sel.dataset.impTopic;
+          await mutateState((s) => {
+            const t = s.subjects.find((x) => x.id === subjectId)?.modules.find((m) => m.id === moduleId)?.topics.find((y) => y.id === tid);
+            if (t) t.importance = sel.value;
+          });
+          showToast(`Priority set to ${sel.value}.`, "info");
+        });
+      });
+
+      container.querySelectorAll("[data-status-topic]").forEach((sel) => {
+        sel.addEventListener("change", async () => {
+          const tid = sel.dataset.statusTopic;
+          await mutateState((s) => {
+            const t = s.subjects.find((x) => x.id === subjectId)?.modules.find((m) => m.id === moduleId)?.topics.find((y) => y.id === tid);
+            if (t) {
+              t.status = sel.value;
+              t.completedAt = sel.value === "Completed" ? getTodayISO() : null;
+            }
+          });
+          showToast(`Status updated to ${sel.value}.`);
+        });
+      });
+
+      container.querySelectorAll("[data-start-learn]").forEach((btn) => {
+        btn.addEventListener("click", () => startTopicLearning(subjectId, moduleId, btn.dataset.startLearn));
+      });
+
+      container.querySelectorAll("[data-del-topic]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const tid = btn.dataset.delTopic;
+          ctx.confirmAction("Delete Topic?", "Remove this topic from the module task?", async () => {
+            await mutateState((s) => {
+              const m = s.subjects.find((x) => x.id === subjectId)?.modules.find((y) => y.id === moduleId);
+              if (m) m.topics = m.topics.filter((t) => t.id !== tid);
+            });
+            showToast("Topic deleted.", "warning");
+          });
+        });
+      });
+    }
+
+    function openAddTopicModal() {
       openModal(`
         <div class="modal-header">
-          <h3>Add Topic</h3>
-          <button type="button" class="icon-btn" id="tClose">✕</button>
+          <h3>Add Learning Topic</h3>
+          <button type="button" class="icon-btn" id="mClose" aria-label="Close modal">✕</button>
         </div>
         <form id="newTopicForm">
           <div class="form-group">
-            <label for="newTopicName">Topic Name *</label>
-            <input type="text" id="newTopicName" class="input-control" required />
+            <label for="newTopName">Topic Name *</label>
+            <input type="text" id="newTopName" class="input-control" placeholder="e.g., B+ Trees Indexing" required />
           </div>
           <div class="form-group">
-            <label for="newTopicImp">Importance</label>
-            <select id="newTopicImp" class="select-control">
-              <option value="High">High</option>
-              <option value="Medium" selected>Medium</option>
-              <option value="Low">Low</option>
-            </select>
+            <label for="newTopSubs">Subtopics (comma-separated, optional)</label>
+            <input type="text" id="newTopSubs" class="input-control" placeholder="e.g., Insertion, Deletion, Search complexity" />
+          </div>
+          <div class="form-grid">
+            <div class="form-group">
+              <label for="newTopImp">Priority</label>
+              <select id="newTopImp" class="select-control">
+                <option value="High">High</option>
+                <option value="Medium" selected>Medium</option>
+                <option value="Low">Low</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="newTopStat">Status</label>
+              <select id="newTopStat" class="select-control">
+                <option value="Not Started" selected>Not Started</option>
+                <option value="In Progress">In Progress</option>
+                <option value="Completed">Completed</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="newTopDue">Due / Revision Date (Optional)</label>
+            <input type="date" id="newTopDue" class="input-control" />
           </div>
           <div class="modal-actions">
-            <button type="button" class="btn btn-secondary" id="tCancel">Cancel</button>
+            <button type="button" class="btn btn-secondary" id="mCancel">Cancel</button>
             <button type="submit" class="btn btn-primary">Save Topic</button>
           </div>
         </form>
       `);
-      document.getElementById("tClose").onclick = closeModal;
-      document.getElementById("tCancel").onclick = closeModal;
+      document.getElementById("mClose").onclick = closeModal;
+      document.getElementById("mCancel").onclick = closeModal;
       document.getElementById("newTopicForm").onsubmit = async (e) => {
         e.preventDefault();
-        const name = document.getElementById("newTopicName").value.trim();
-        const importance = document.getElementById("newTopicImp").value;
+        const name = document.getElementById("newTopName").value.trim();
         if (!name) return;
+        const subs = document.getElementById("newTopSubs").value.split(",").map((s) => s.trim()).filter(Boolean);
+        const imp = document.getElementById("newTopImp").value;
+        const status = document.getElementById("newTopStat").value;
+        const reminderDate = document.getElementById("newTopDue").value;
         await mutateState((s) => {
-          const targetMod = s.subjects.find((x) => x.id === subjectId)?.modules.find((m) => m.id === moduleId);
-          if (targetMod) {
-            targetMod.topics.push({
+          const m = s.subjects.find((x) => x.id === subjectId)?.modules.find((y) => y.id === moduleId);
+          if (m) {
+            m.topics.push({
               id: uid("top"),
               name,
-              importance,
-              status: "Not Started",
-              subtopics: [],
+              subtopics: subs,
+              importance: imp,
+              status,
+              completedAt: status === "Completed" ? getTodayISO() : null,
               syllabusContext: "",
               notes: "",
-              reminderDate: ""
+              reminderDate: reminderDate || ""
             });
           }
         });
         closeModal();
         showToast("Topic added!");
       };
+    }
+
+    renderTopicsList();
+
+    document.getElementById("topBcSubjs")?.addEventListener("click", () => navigate("subjects"));
+    document.getElementById("topBcSubj")?.addEventListener("click", () => navigate(`subjects/${subjectId}`));
+    document.getElementById("backToSubjDetailBtn")?.addEventListener("click", () => navigate(`subjects/${subjectId}`));
+    document.getElementById("addTopicBtn").addEventListener("click", openAddTopicModal);
+
+    document.getElementById("topicSearchInput")?.addEventListener("input", (e) => {
+      topicSearchQuery = e.target.value;
+      renderTopicsList();
     });
 
-    root.querySelectorAll("[data-toggle-topic]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const tid = btn.dataset.toggleTopic;
-        await mutateState((s) => {
-          const t = s.subjects.find((x) => x.id === subjectId)?.modules.find((m) => m.id === moduleId)?.topics.find((y) => y.id === tid);
-          if (t) {
-            const nextDone = t.status !== "Completed";
-            t.status = nextDone ? "Completed" : "Not Started";
-            t.completedAt = nextDone ? getTodayISO() : null;
-          }
-        });
-        showToast("Topic progress updated!");
-      });
-    });
-
-    root.querySelectorAll("[data-imp-topic]").forEach((sel) => {
-      sel.addEventListener("change", async () => {
-        const tid = sel.dataset.impTopic;
-        await mutateState((s) => {
-          const t = s.subjects.find((x) => x.id === subjectId)?.modules.find((m) => m.id === moduleId)?.topics.find((y) => y.id === tid);
-          if (t) t.importance = sel.value;
-        });
-        showToast(`Importance set to ${sel.value}.`, "info");
-      });
-    });
-
-    root.querySelectorAll("[data-status-topic]").forEach((sel) => {
-      sel.addEventListener("change", async () => {
-        const tid = sel.dataset.statusTopic;
-        await mutateState((s) => {
-          const t = s.subjects.find((x) => x.id === subjectId)?.modules.find((m) => m.id === moduleId)?.topics.find((y) => y.id === tid);
-          if (t) {
-            t.status = sel.value;
-            t.completedAt = sel.value === "Completed" ? getTodayISO() : null;
-          }
-        });
-        showToast(`Status updated to ${sel.value}.`);
-      });
-    });
-
-    root.querySelectorAll("[data-start-learn]").forEach((btn) => {
-      btn.addEventListener("click", () => startTopicLearning(subjectId, moduleId, btn.dataset.startLearn));
-    });
-
-    root.querySelectorAll("[data-note-topic]").forEach((btn) => {
-      btn.addEventListener("click", () => openTopicNotesModal(subjectId, moduleId, btn.dataset.noteTopic));
-    });
-
-    root.querySelectorAll("[data-del-topic]").forEach((btn) => {
+    root.querySelectorAll("[data-top-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const tid = btn.dataset.delTopic;
-        ctx.confirmAction("Delete Topic?", "Remove this topic from the module?", async () => {
-          await mutateState((s) => {
-            const targetMod = s.subjects.find((x) => x.id === subjectId)?.modules.find((m) => m.id === moduleId);
-            if (targetMod) targetMod.topics = targetMod.topics.filter((t) => t.id !== tid);
-          });
-          showToast("Topic deleted.", "warning");
-        });
+        topicFilterMode = btn.dataset.topFilter;
+        root.querySelectorAll("[data-top-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+        renderTopicsList();
       });
+    });
+
+    document.getElementById("genRevisionPdfBtn").addEventListener("click", () => {
+      openModal(`
+        <div class="modal-header">
+          <h3>Generate Revision PDF</h3>
+          <button type="button" class="icon-btn" id="mClose" aria-label="Close modal">✕</button>
+        </div>
+        <p style="font-size: 0.88rem; color: var(--text-secondary); margin-bottom: 14px;">
+          Choose how detailed your revision notes PDF for <strong>${esc(mod.name)}</strong> should be:
+        </p>
+        <div class="form-group">
+          <label for="revModeSelect">Revision Mode</label>
+          <select id="revModeSelect" class="select-control">
+            <option value="quick">Quick Revision — Short notes for last-minute preparation</option>
+            <option value="detailed">Detailed Revision — Complete topic-wise notes, formulas &amp; examples</option>
+          </select>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" id="mCancel">Cancel</button>
+          <button type="button" class="btn btn-primary" id="runRevPdfBtn">Generate &amp; Download PDF</button>
+        </div>
+      `);
+      document.getElementById("mClose").onclick = closeModal;
+      document.getElementById("mCancel").onclick = closeModal;
+      document.getElementById("runRevPdfBtn").onclick = async () => {
+        const btn = document.getElementById("runRevPdfBtn");
+        const mode = document.getElementById("revModeSelect").value;
+        btn.disabled = true;
+        btn.textContent = "Generating Notes...";
+        try {
+          const notesData = await generateRevisionNotesViaBackend({
+            subjectName: subject.name,
+            moduleName: mod.name,
+            mode,
+            topics: mod.topics,
+            questions: modQuestions,
+            syllabusExcerpt: mod.rawExcerpt || ""
+          });
+          downloadRevisionPdf(notesData);
+          closeModal();
+          showToast("Revision PDF downloaded!");
+        } catch (err) {
+          showToast(err.message || "Could not generate PDF.", "warning");
+          btn.disabled = false;
+          btn.textContent = "Generate & Download PDF";
+        }
+      };
     });
   }
 
-  /* ============================================================================
-     4. MY PDFs (GENERATED STUDY PDFs + UPLOADED ACADEMIC RESOURCES)
-     ============================================================================ */
+  /* ==========================================================================
+     3. STUDY MATERIALS & DIRECT PDF UPLOAD MODAL
+     ========================================================================== */
+  async function saveUploadedPdf(ctx, file, label = "", docType = "pdf") {
+    const { profile, mutateState, showToast } = ctx;
+    const matMeta = await storeMaterialFile(
+      profile.uid,
+      {
+        id: uid("mat"),
+        filename: file.name,
+        docType,
+        docTypeLabel:
+          docType === "question_bank"
+            ? "Question Bank PDF"
+            : docType === "syllabus"
+            ? "Syllabus PDF"
+            : "PDF",
+        subjectName: label,
+        uploadedAt: getTodayISO()
+      },
+      file
+    );
+    await mutateState((s) => {
+      s.materials.unshift(matMeta);
+    });
+    showToast("PDF saved to Study Materials!");
+  }
+
+  function openUploadPdfModal(ctx) {
+    const { openModal, closeModal, showToast } = ctx;
+    openModal(`
+      <div class="modal-header">
+        <h3>Add PDF</h3>
+        <button type="button" class="icon-btn" id="mClose" aria-label="Close modal">✕</button>
+      </div>
+      <form id="simplePdfUploadForm">
+        <div class="form-group">
+          <label for="simplePdfFile">Choose PDF File *</label>
+          <input type="file" id="simplePdfFile" accept=".pdf,application/pdf" class="input-control" required />
+        </div>
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="simplePdfType">Document Type</label>
+            <select id="simplePdfType" class="select-control">
+              <option value="pdf">General Study PDF</option>
+              <option value="syllabus">Syllabus PDF</option>
+              <option value="question_bank">Question Bank PDF</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="simplePdfSubject">Subject / Label (Optional)</label>
+            <input type="text" id="simplePdfSubject" class="input-control" placeholder="e.g., DAA, DBMS" />
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" id="mCancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="simplePdfSaveBtn">Upload PDF</button>
+        </div>
+      </form>
+    `);
+
+    document.getElementById("mClose").onclick = closeModal;
+    document.getElementById("mCancel").onclick = closeModal;
+    document.getElementById("simplePdfUploadForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const file = document.getElementById("simplePdfFile").files[0];
+      if (!file) {
+        showToast("Please select a PDF file.", "warning");
+        return;
+      }
+      const btn = document.getElementById("simplePdfSaveBtn");
+      btn.disabled = true;
+      btn.textContent = "Uploading...";
+      try {
+        const label = document.getElementById("simplePdfSubject").value.trim();
+        const docType = document.getElementById("simplePdfType").value;
+        await saveUploadedPdf(ctx, file, label, docType);
+        closeModal();
+      } catch (err) {
+        showToast(err.message || "Could not upload PDF.", "warning");
+        btn.disabled = false;
+        btn.textContent = "Upload PDF";
+      }
+    };
+  }
+
   function renderMaterialsView(root, ctx) {
     const { state, esc, mutateState, showToast } = ctx;
     const materials = state.materials || [];
-    const generatedPdfs = state.generatedPdfs || [];
 
     root.innerHTML = `
+      ${renderTopbar(ctx, "Study Materials")}
+
       <section class="page-header">
         <div class="page-title-group">
-          <h2>My PDFs &amp; Academic Resources</h2>
-          <p>Access generated module preparation PDFs and manage uploaded Syllabus, Question Bank &amp; Notes files.</p>
+          <h2>Study Materials</h2>
+          <p>Store, filter, and open your Syllabus, Question Bank, and lecture PDFs.</p>
         </div>
-        <button type="button" class="btn btn-primary" id="openUploadPdfModalBtn">+ Upload &amp; Analyze Materials</button>
+        <button type="button" class="btn btn-primary" id="openUploadPdfModalBtn">+ Upload a PDF</button>
       </section>
 
-      <section class="card" style="margin-bottom: 20px;">
-        <div class="card-header">
-          <h3 class="card-title">Generated Study PDFs (${generatedPdfs.length})</h3>
+      <section class="upload-box" id="matDropZone" style="margin-bottom: 20px;">
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 8px;">
+          <div class="stat-icon indigo" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+          </div>
+          <div style="font-weight: 600; font-size: 0.94rem; color: var(--text-primary);">
+            Drag &amp; drop a PDF here, or click to upload
+          </div>
+          <div style="font-size: 0.82rem; color: var(--text-secondary);">
+            Saved securely in your workspace for instant viewing and syllabus extraction.
+          </div>
+          <input type="file" id="matQuickFileInput" accept=".pdf,application/pdf" style="display: none;" />
+          <button type="button" class="btn btn-soft-blue btn-sm" id="matDropBrowseBtn" style="margin-top: 4px;">Choose PDF File</button>
         </div>
-        ${
-          generatedPdfs.length === 0
-            ? `<div class="empty-state" style="padding: 24px;"><p>No generated PDFs yet. Open Q&amp;A, Topics, Revision, or Important Questions from Home to create module PDFs.</p></div>`
-            : `<div class="compact-list">
-                ${generatedPdfs
-                  .map(
-                    (p) => `
-                  <div class="compact-item">
-                    <div>
-                      <div style="font-weight: 700; font-size: 0.9rem;">${esc(p.title)}</div>
-                      <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 4px;">
-                        <span class="badge badge-purple">${esc(activityBadgeLabel(p.activity))}</span>
-                        <span style="font-size: 0.78rem; color: var(--text-secondary);">${esc(p.subjectName)} • ${esc(p.moduleName)} • ${esc(formatDisplayDate(p.generatedAt))}</span>
-                      </div>
-                    </div>
-                    <div style="display: flex; gap: 8px;">
-                      ${p.contentPayload ? `<button type="button" class="btn btn-secondary btn-sm" data-lib-prev="${esc(p.id)}">Preview</button>` : ""}
-                      ${p.contentPayload ? `<button type="button" class="btn btn-soft-blue btn-sm" data-lib-dl="${esc(p.id)}">Download</button>` : ""}
-                      <button type="button" class="icon-btn delete" style="width: 32px; height: 32px;" data-lib-delpdf="${esc(p.id)}" title="Delete">✕</button>
-                    </div>
-                  </div>`
-                  )
-                  .join("")}
-              </div>`
-        }
       </section>
 
       <section class="card">
         <div class="card-header">
-          <h3 class="card-title">Uploaded Academic Resources (${materials.length})</h3>
+          <div>
+            <h3 class="card-title">Saved PDFs (${materials.length})</h3>
+            <p class="card-subtitle">Search by filename or subject label</p>
+          </div>
         </div>
+
         ${
-          materials.length === 0
-            ? `<div class="empty-state" style="padding: 24px;"><p>No uploaded files or web resources yet.</p></div>`
-            : `<div class="compact-list">
-                ${materials
-                  .map(
-                    (m) => `
-                  <div class="compact-item">
-                    <div>
-                      <div style="font-weight: 700; font-size: 0.9rem;">${esc(m.filename)}</div>
-                      <div style="display: flex; gap: 8px; align-items: center; margin-top: 4px;">
-                        <span class="badge badge-blue">${esc(docTypeBadgeLabel(m.docType))}</span>
-                        <span style="font-size: 0.78rem; color: var(--text-secondary);">${esc(m.subjectName || "General")} • ${esc(formatDisplayDate(m.uploadedAt))}</span>
-                      </div>
-                    </div>
-                    <div style="display: flex; gap: 8px;">
-                      <button type="button" class="btn btn-soft-blue btn-sm" data-open-mat="${esc(m.id)}">Open</button>
-                      <button type="button" class="icon-btn delete" style="width: 32px; height: 32px;" data-del-mat="${esc(m.id)}" title="Delete">✕</button>
-                    </div>
-                  </div>`
-                  )
-                  .join("")}
+          materials.length > 0
+            ? `<div class="filter-toolbar">
+                <div class="search-field">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                  <input type="search" id="matSearchInput" class="search-input" placeholder="Search PDFs or subjects..." value="${esc(matSearchQuery)}" aria-label="Search study materials" />
+                </div>
+                <div class="segmented-group" role="group" aria-label="Filter materials by type">
+                  <button type="button" class="seg-btn ${matTypeFilter === "all" ? "active" : ""}" data-mat-filter="all">All</button>
+                  <button type="button" class="seg-btn ${matTypeFilter === "syllabus" ? "active" : ""}" data-mat-filter="syllabus">Syllabus</button>
+                  <button type="button" class="seg-btn ${matTypeFilter === "question_bank" ? "active" : ""}" data-mat-filter="question_bank">Question Bank</button>
+                  <button type="button" class="seg-btn ${matTypeFilter === "pdf" ? "active" : ""}" data-mat-filter="pdf">General</button>
+                </div>
               </div>`
+            : ""
         }
+
+        <div id="materialsListContainer"></div>
       </section>
     `;
 
-    document.getElementById("openUploadPdfModalBtn")?.addEventListener("click", () => openAnalyzeMaterialsModal(ctx));
+    function renderMaterialsList() {
+      const container = document.getElementById("materialsListContainer");
+      if (!container) return;
 
-    root.querySelectorAll("[data-lib-prev]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const rec = generatedPdfs.find((x) => x.id === btn.dataset.libPrev);
-        if (rec?.contentPayload) window.StudySpace.ViewsPrep.openPreviewModal(rec.contentPayload, ctx);
-      });
-    });
+      if (materials.length === 0) {
+        container.innerHTML = `
+          <div class="empty-state" style="padding: 28px;">
+            <h4>No PDFs uploaded yet</h4>
+            <p>Drop a PDF above or click <strong>+ Upload a PDF</strong> to build your study materials library.</p>
+            <button type="button" class="btn btn-primary btn-sm" id="emptyUploadPdfBtn">+ Upload a PDF</button>
+          </div>
+        `;
+        document.getElementById("emptyUploadPdfBtn")?.addEventListener("click", () => openUploadPdfModal(ctx));
+        return;
+      }
 
-    root.querySelectorAll("[data-lib-dl]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const rec = generatedPdfs.find((x) => x.id === btn.dataset.libDl);
-        if (rec?.contentPayload) {
-          generateAcademicPdf(rec.contentPayload);
-          showToast("Downloaded A4 PDF!");
-        }
-      });
-    });
-
-    root.querySelectorAll("[data-lib-delpdf]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const pid = btn.dataset.libDelpdf;
-        await mutateState((s) => {
-          s.generatedPdfs = (s.generatedPdfs || []).filter((x) => x.id !== pid);
+      const filtered = filterMaterials(materials, matSearchQuery, matTypeFilter);
+      if (filtered.length === 0) {
+        container.innerHTML = `
+          <div class="empty-state" style="padding: 24px;">
+            <h4>No matching PDFs</h4>
+            <p>Try a different search keyword or document type filter.</p>
+            <button type="button" class="btn btn-secondary btn-sm" id="resetMatFilterBtn">Reset Filters</button>
+          </div>
+        `;
+        document.getElementById("resetMatFilterBtn")?.addEventListener("click", () => {
+          matSearchQuery = "";
+          matTypeFilter = "all";
+          ctx.rerender();
         });
-        showToast("PDF entry deleted.", "warning");
-      });
-    });
+        return;
+      }
 
-    root.querySelectorAll("[data-open-mat]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const m = materials.find((x) => x.id === btn.dataset.openMat);
-        if (!m) return;
-        if (m.sourceUrl && !m.localStored && !m.storagePath) {
-          window.open(m.sourceUrl, "_blank", "noopener,noreferrer");
-          return;
-        }
-        const ok = await openMaterialFile(m);
-        if (!ok) showToast("File blob not available locally.", "warning");
-      });
-    });
+      container.innerHTML = `
+        <div class="compact-list">
+          ${filtered
+            .map(
+              (m) => `
+              <div class="compact-item">
+                <div style="display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1;">
+                  <div class="stat-icon indigo" style="width: 36px; height: 36px;" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+                  </div>
+                  <div style="min-width: 0;">
+                    <div style="font-weight: 600; font-size: 0.92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${esc(m.filename)}</div>
+                    <div class="meta-row" style="margin-top: 2px;">
+                      <span>${esc(m.docTypeLabel || "PDF")}</span>
+                      ${m.subjectName ? `<span class="meta-sep">·</span><span>${esc(m.subjectName)}</span>` : ""}
+                      <span class="meta-sep">·</span>
+                      <span class="tabular">${esc(formatDisplayDate(m.uploadedAt))}</span>
+                    </div>
+                  </div>
+                </div>
+                <div style="display: flex; gap: 8px; flex-shrink: 0;">
+                  <button type="button" class="btn btn-soft-blue btn-sm" data-open-mat="${esc(m.id)}">Open PDF</button>
+                  <button type="button" class="icon-btn delete" data-del-mat="${esc(m.id)}" title="Delete PDF" aria-label="Delete ${esc(m.filename)}">${TRASH_SVG}</button>
+                </div>
+              </div>`
+            )
+            .join("")}
+        </div>
+      `;
 
-    root.querySelectorAll("[data-del-mat]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const m = materials.find((x) => x.id === btn.dataset.delMat);
-        if (!m) return;
-        await removeMaterialFile(m);
-        await mutateState((s) => {
-          s.materials = s.materials.filter((x) => x.id !== m.id);
+      container.querySelectorAll("[data-open-mat]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const m = materials.find((x) => x.id === btn.dataset.openMat);
+          if (!m) return;
+          const ok = await openMaterialFile(m);
+          if (!ok) showToast("PDF blob not available locally.", "warning");
         });
-        showToast("Resource deleted.", "warning");
+      });
+
+      container.querySelectorAll("[data-del-mat]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const m = materials.find((x) => x.id === btn.dataset.delMat);
+          if (!m) return;
+          await removeMaterialFile(m);
+          await mutateState((s) => {
+            s.materials = s.materials.filter((x) => x.id !== m.id);
+          });
+          showToast("PDF deleted.", "warning");
+        });
+      });
+    }
+
+    renderMaterialsList();
+
+    document.getElementById("openUploadTopBtn")?.addEventListener("click", () => openUploadPdfModal(ctx));
+    document.getElementById("openUploadPdfModalBtn")?.addEventListener("click", () => openUploadPdfModal(ctx));
+
+    const dropZone = document.getElementById("matDropZone");
+    const quickInput = document.getElementById("matQuickFileInput");
+    document.getElementById("matDropBrowseBtn")?.addEventListener("click", () => quickInput?.click());
+
+    quickInput?.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (file) {
+        try {
+          await saveUploadedPdf(ctx, file);
+        } catch (err) {
+          showToast(err.message || "Could not upload PDF.", "warning");
+        }
+      }
+    });
+
+    dropZone?.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropZone.classList.add("dragover");
+    });
+    dropZone?.addEventListener("dragleave", () => {
+      dropZone.classList.remove("dragover");
+    });
+    dropZone?.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      dropZone.classList.remove("dragover");
+      const file = e.dataTransfer?.files?.[0];
+      if (file && (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"))) {
+        try {
+          await saveUploadedPdf(ctx, file);
+        } catch (err) {
+          showToast(err.message || "Could not upload PDF.", "warning");
+        }
+      } else if (file) {
+        showToast("Please drop a valid PDF file.", "warning");
+      }
+    });
+
+    document.getElementById("matSearchInput")?.addEventListener("input", (e) => {
+      matSearchQuery = e.target.value;
+      renderMaterialsList();
+    });
+
+    root.querySelectorAll("[data-mat-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        matTypeFilter = btn.dataset.matFilter;
+        root.querySelectorAll("[data-mat-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+        renderMaterialsList();
       });
     });
   }
@@ -1426,11 +1573,11 @@ window.StudySpace.ViewsAcademic = (() => {
 
     openModal(`
       <div class="modal-header">
-        <h3>ChatGPT Learning Prompt Ready</h3>
-        <button type="button" class="icon-btn" id="mClose">✕</button>
+        <h3>AI Learning Prompt Ready</h3>
+        <button type="button" class="icon-btn" id="mClose" aria-label="Close modal">✕</button>
       </div>
       <p style="font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 10px;">
-        Opened ChatGPT in a new tab with your topic-specific prompt for <strong>${esc(topic.name)}</strong>.
+        Opened your study prompt for <strong>${esc(topic.name)}</strong> in a new tab. You can also copy the prompt below:
       </p>
       <textarea class="textarea-control" rows="8" readonly id="promptCopyArea">${esc(promptText)}</textarea>
       <div class="modal-actions">
@@ -1453,8 +1600,8 @@ window.StudySpace.ViewsAcademic = (() => {
 
   return {
     renderDashboardView,
-    openAnalyzeMaterialsModal,
     openCreateGoalModal,
+    openUploadPdfModal,
     renderSubjectsView,
     renderSubjectDetailView,
     renderModuleTopicsView,
