@@ -147,7 +147,8 @@ window.StudySpace.Data = (() => {
       subjects: [],
       questions: [],
       materials: [],
-      resources: []
+      resources: [],
+      generatedPdfs: []
     };
   }
 
@@ -156,7 +157,8 @@ window.StudySpace.Data = (() => {
       subjects: Array.isArray(raw?.subjects) ? raw.subjects : [],
       questions: Array.isArray(raw?.questions) ? raw.questions : [],
       materials: Array.isArray(raw?.materials) ? raw.materials : [],
-      resources: Array.isArray(raw?.resources) ? raw.resources : []
+      resources: Array.isArray(raw?.resources) ? raw.resources : [],
+      generatedPdfs: Array.isArray(raw?.generatedPdfs) ? raw.generatedPdfs : []
     };
   }
 
@@ -437,6 +439,22 @@ window.StudySpace.Data = (() => {
     };
   }
 
+  function buildGeneratedPdfRecord({ activity, subjectName, subjectCode, moduleNumber, moduleName, title, depthLabel, categoryLabel, contentPayload }) {
+    return {
+      id: uid("pdfdoc"),
+      activity: activity || "revision",
+      subjectName: subjectName || "Subject",
+      subjectCode: subjectCode || "",
+      moduleNumber: moduleNumber || "",
+      moduleName: moduleName || "Module",
+      title: title || `${subjectName || "Academic"} – ${moduleName || "Notes"}`,
+      depthLabel: depthLabel || "",
+      categoryLabel: categoryLabel || "",
+      generatedAt: new Date().toISOString(),
+      contentPayload: contentPayload || null
+    };
+  }
+
   return {
     getTodayISO,
     formatDisplayDate,
@@ -455,6 +473,7 @@ window.StudySpace.Data = (() => {
     removeMaterialFile,
     getModuleStats,
     getSubjectStats,
-    computeOverallAnalytics
+    computeOverallAnalytics,
+    buildGeneratedPdfRecord
   };
 })();

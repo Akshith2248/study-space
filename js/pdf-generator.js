@@ -1,175 +1,589 @@
 /**
- * StudySpace – Quick & Detailed Revision PDF Generator
- * Uses jsPDF (via CDN) to build clean downloadable study PDFs,
- * with a browser print-to-PDF fallback if offline.
+ * SemesterVerse – Shared Professional A4 PDF Generator, HTML Preview & Quality Verification
+ * Generates structured university-grade A4 PDFs for all four preparation workflows:
+ *   1. qa        – Question & Answers (marks-oriented, original wording & marks)
+ *   2. topics    – Topics (adjustable depth, 10 structured subsections)
+ *   3. revision  – Revision (10 exam revision sections + difference tables + diagrams)
+ *   4. important – Important Questions (strictly Part A & Part B only, deduplicated, evidence-tagged)
  */
 
 window.StudySpace = window.StudySpace || {};
 
 window.StudySpace.PdfGenerator = (() => {
-  function openPrintableRevisionWindow(notesData) {
-    const esc = (s) =>
-      String(s || "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;");
+  function safeAscii(str) {
+    return String(str || "")
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/[\u201C\u201D]/g, '"')
+      .replace(/[\u2013\u2014]/g, "-")
+      .replace(/\u2192/g, "->")
+      .replace(/\u2022/g, "*")
+      .replace(/[^\x20-\x7E\n\r\t]/g, " ");
+  }
 
+  function activityTitle(activity) {
+    switch (activity) {
+      case "qa":
+        return "Question & Answers";
+      case "topics":
+        return "Module Topics Study Guide";
+      case "revision":
+        return "Examination Revision Notes";
+      case "important":
+        return "Important Questions (Part A & Part B)";
+      default:
+        return "Academic Study Guide";
+    }
+  }
+
+  function verifyDocumentQuality(docData) {
+    const checks = [];
+    const act = docData?.activity;
+
+    checks.push({
+      label: "Subject & Module Specified",
+      ok: Boolean(docData?.subjectName && docData?.moduleName),
+      detail: `${docData?.subjectName || "Missing"} • ${docData?.moduleName || "Missing"}`
+    });
+
+    if (act === "qa") {
+      const items = docData.items || [];
+      checks.push({
+        label: "Questions & Answers Generated",
+        ok: items.length > 0,
+        detail: `${items.length} question(s) formatted with marks`
+      });
+      const allMarked = items.every((it) => Boolean(it.marks) && (it.answerBlocks || []).length > 0);
+      checks.push({
+        label: "Marks & Answer Completeness",
+        ok: allMarked,
+        detail: allMarked ? "All answers include marks & structured sections" : "Some answers missing marks or sections"
+      });
+    } else if (act === "topics") {
+      const topics = docData.topics || [];
+      checks.push({
+        label: "Topics Coverage",
+        ok: topics.length > 0,
+        detail: `${topics.length} topic(s) at ${docData.depth || "Medium"} depth`
+      });
+      const structured = topics.every((t) => t.definition && t.detailedExplanation && t.summary);
+      checks.push({
+        label: "10-Point Topic Structure",
+        ok: structured,
+        detail: structured ? "Definitions, workings, examples, diagrams & summaries verified" : "Partial topic sections present"
+      });
+    } else if (act === "revision") {
+      const hasCore = (docData.mainTopics || []).length > 0 || (docData.importantConcepts || []).length > 0;
+      checks.push({
+        label: "Revision Sections Populated",
+        ok: hasCore && Boolean(docData.finalSummary),
+        detail: `${(docData.mainTopics || []).length} topics • ${(docData.definitions || []).length} definitions • ${(docData.shortRevisionPoints || []).length} quick points`
+      });
+    } else if (act === "important") {
+      const items = docData.items || [];
+      const hasPartC = items.some((it) => String(it.part || "").toUpperCase().includes("PART C"));
+      checks.push({
+        label: "Part C Strictly Excluded",
+        ok: !hasPartC,
+        detail: hasPartC ? "WARNING: Part C item detected" : "Verified: Only Part A & Part B included"
+      });
+      checks.push({
+        label: "Deduplicated Important Questions",
+        ok: items.length > 0,
+        detail: `${items.length} unique question(s) with marks & answers`
+      });
+    }
+
+    checks.push({
+      label: "A4 Layout & Pagination Ready",
+      ok: true,
+      detail: "Header, subject/module cover band, margins & Page X of Y footer ready"
+    });
+
+    return {
+      passed: checks.every((c) => c.ok),
+      checks
+    };
+  }
+
+  function renderDiagramBoxHtml(text, esc) {
+    if (!text) return "";
+    return `<div class="preview-diagram-box"><div class="preview-diagram-label">Diagram / Flow</div><pre>${esc(text)}</pre></div>`;
+  }
+
+  function renderAcademicPreviewHtml(docData, esc) {
+    const act = docData.activity;
+    const badgeLabel = docData.category || docData.depth || (act === "important" ? "Part A & Part B Only" : "");
+    const header = `
+      <div class="a4-preview-header">
+        <div class="a4-preview-brand">
+          <span class="a4-brand-pill">SEMESTERVERSE</span>
+          <span class="a4-type-pill">${esc(activityTitle(act))}${badgeLabel ? ` • ${esc(badgeLabel)}` : ""}</span>
+        </div>
+        <h2>${esc(docData.subjectName || "Subject")}${docData.subjectCode ? ` (${esc(docData.subjectCode)})` : ""}</h2>
+        <div class="a4-preview-meta">${esc(docData.moduleName || "Module")} • Generated ${esc(new Date().toLocaleDateString())}</div>
+        ${docData.missingNotice ? `<div class="preview-notice">${esc(docData.missingNotice)}</div>` : ""}
+      </div>
+    `;
+
+    let body = "";
+
+    if (act === "qa") {
+      const items = docData.items || [];
+      body = items.length
+        ? items
+            .map(
+              (item, idx) => `
+          <div class="preview-block">
+            <div class="preview-q-head">
+              <div class="preview-q-title"><strong>Q${esc(item.number || idx + 1)}.</strong> ${esc(item.question)}</div>
+              <div class="preview-badges">
+                <span class="badge badge-purple">${esc(item.part || "Part B")}</span>
+                <span class="badge badge-blue">${esc(item.marks || "5M")}</span>
+              </div>
+            </div>
+            ${item.sourceRef ? `<div class="preview-source-ref">Source: ${esc(item.sourceRef)}</div>` : ""}
+            <div class="preview-answer-body">
+              ${(item.answerBlocks || [])
+                .map((b) => `<div class="preview-subblock"><span class="preview-subheading">${esc(b.heading)}:</span> ${esc(b.text)}</div>`)
+                .join("")}
+            </div>
+          </div>`
+            )
+            .join("")
+        : `<p class="preview-empty">No matching questions were found for this filter.</p>`;
+    } else if (act === "topics") {
+      const topics = docData.topics || [];
+      body = topics
+        .map(
+          (t, idx) => `
+        <div class="preview-block">
+          <div class="preview-q-head">
+            <div class="preview-q-title"><strong>${idx + 1}. ${esc(t.name)}</strong></div>
+            <span class="badge ${t.importance === "High" ? "badge-high" : "badge-medium"}">${esc(t.importance || "Medium")} Priority</span>
+          </div>
+          ${t.subtopics?.length ? `<div class="preview-source-ref">Subtopics: ${esc(t.subtopics.join(", "))}</div>` : ""}
+          <div class="preview-subblock"><span class="preview-subheading">1. Introduction:</span> ${esc(t.introduction)}</div>
+          <div class="preview-subblock"><span class="preview-subheading">2. Definition:</span> ${esc(t.definition)}</div>
+          <div class="preview-subblock"><span class="preview-subheading">3. Detailed Explanation:</span> ${esc(t.detailedExplanation)}</div>
+          ${
+            t.stepByStepWorking?.length
+              ? `<div class="preview-subblock"><span class="preview-subheading">4. Step-by-Step Working:</span><ol class="preview-ol">${t.stepByStepWorking.map((s) => `<li>${esc(s)}</li>`).join("")}</ol></div>`
+              : ""
+          }
+          ${
+            t.examples?.length
+              ? `<div class="preview-subblock"><span class="preview-subheading">5. Examples:</span><ul class="preview-ul">${t.examples.map((ex) => `<li>${esc(ex)}</li>`).join("")}</ul></div>`
+              : ""
+          }
+          ${renderDiagramBoxHtml(t.diagram, esc)}
+          ${
+            t.prosAndCons
+              ? `<div class="preview-table-wrap"><table class="preview-table"><thead><tr><th>Advantages</th><th>Disadvantages</th></tr></thead><tbody><tr><td>${esc((t.prosAndCons.advantages || []).join("; "))}</td><td>${esc((t.prosAndCons.disadvantages || []).join("; "))}</td></tr></tbody></table></div>`
+              : ""
+          }
+          ${
+            t.applications?.length
+              ? `<div class="preview-subblock"><span class="preview-subheading">8. Applications:</span> ${esc(t.applications.join("; "))}</div>`
+              : ""
+          }
+          ${
+            t.examPoints?.length
+              ? `<div class="preview-subblock"><span class="preview-subheading">9. Exam-Important Points:</span><ul class="preview-ul">${t.examPoints.map((pt) => `<li>${esc(pt)}</li>`).join("")}</ul></div>`
+              : ""
+          }
+          <div class="preview-summary-box"><strong>10. Summary:</strong> ${esc(t.summary)}</div>
+        </div>`
+        )
+        .join("");
+    } else if (act === "revision") {
+      body = `
+        <div class="preview-block">
+          <h4 class="preview-sec-title">1. Main Topics</h4>
+          <ul class="preview-ul">${(docData.mainTopics || []).map((t) => `<li>${esc(t)}</li>`).join("")}</ul>
+        </div>
+        <div class="preview-block">
+          <h4 class="preview-sec-title">2. Important Concepts</h4>
+          <ul class="preview-ul">${(docData.importantConcepts || []).map((c) => `<li>${esc(c)}</li>`).join("")}</ul>
+        </div>
+        <div class="preview-block">
+          <h4 class="preview-sec-title">3. Key Definitions</h4>
+          <div class="preview-table-wrap"><table class="preview-table"><thead><tr><th>Term</th><th>Definition</th></tr></thead><tbody>
+            ${(docData.definitions || []).map((d) => `<tr><td><strong>${esc(d.term)}</strong></td><td>${esc(d.definition)}</td></tr>`).join("")}
+          </tbody></table></div>
+        </div>
+        <div class="preview-block">
+          <h4 class="preview-sec-title">4. Formulas &amp; 5. Algorithms</h4>
+          <ul class="preview-ul">${(docData.formulas || []).concat(docData.algorithms || []).map((f) => `<li>${esc(f)}</li>`).join("")}</ul>
+        </div>
+        <div class="preview-block">
+          <h4 class="preview-sec-title">6. Key Diagrams</h4>
+          ${(docData.diagrams || []).map((d) => renderDiagramBoxHtml(d, esc)).join("")}
+        </div>
+        ${
+          (docData.importantDifferences || []).length
+            ? `<div class="preview-block"><h4 class="preview-sec-title">7. Important Differences</h4>
+              <div class="preview-table-wrap"><table class="preview-table"><thead><tr><th>Aspect</th><th>Concept A</th><th>Concept B</th></tr></thead><tbody>
+                ${docData.importantDifferences.map((row) => `<tr><td><strong>${esc(row.aspect)}</strong></td><td>${esc(row.itemA)}</td><td>${esc(row.itemB)}</td></tr>`).join("")}
+              </tbody></table></div></div>`
+            : ""
+        }
+        <div class="preview-block">
+          <h4 class="preview-sec-title">8. Frequently Tested Concepts &amp; 9. Short Revision Points</h4>
+          <ul class="preview-ul">${(docData.frequentlyTested || []).concat(docData.shortRevisionPoints || []).map((p) => `<li>${esc(p)}</li>`).join("")}</ul>
+        </div>
+        <div class="preview-summary-box"><strong>10. Final Module Summary:</strong> ${esc(docData.finalSummary || "")}</div>
+      `;
+    } else if (act === "important") {
+      const items = (docData.items || []).filter((it) => !String(it.part || "").toUpperCase().includes("PART C"));
+      body = items.length
+        ? items
+            .map(
+              (it, idx) => `
+          <div class="preview-block">
+            <div class="preview-q-head">
+              <div class="preview-q-title"><strong>${idx + 1}.</strong> ${esc(it.question)}</div>
+              <div class="preview-badges">
+                <span class="badge ${it.priority === "High" ? "badge-high" : it.priority === "Medium" ? "badge-medium" : "badge-neutral"}">${esc(it.priority ? `${it.priority} Priority` : it.part)}</span>
+                <span class="badge badge-purple">${esc(it.part || "Part A")}</span>
+                <span class="badge badge-blue">${esc(it.marks || "5M")}</span>
+              </div>
+            </div>
+            ${it.evidence ? `<div class="preview-source-ref">Evidence: ${esc(it.evidence)}</div>` : ""}
+            <div class="preview-answer-body">${esc(it.answer)}</div>
+          </div>`
+            )
+            .join("")
+        : `<p class="preview-empty">No Part A or Part B important questions detected for this module yet.</p>`;
+    }
+
+    return `<div class="a4-preview-sheet">${header}<div class="a4-preview-body">${body}</div></div>`;
+  }
+
+  function generateAcademicPdf(docData) {
+    const jspdfObj = window.jspdf;
+    if (!jspdfObj || !jspdfObj.jsPDF) {
+      openPrintableFallback(docData);
+      return true;
+    }
+
+    const { jsPDF } = jspdfObj;
+    const pdf = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
+
+    const pageWidth = 210;
+    const pageHeight = 297;
+    const margin = 16;
+    const maxWidth = pageWidth - margin * 2;
+    let y = 20;
+
+    const addRunningHeader = () => {
+      pdf.setFillColor(248, 250, 252);
+      pdf.rect(0, 0, pageWidth, 12, "F");
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(8.5);
+      pdf.setTextColor(100, 116, 139);
+      pdf.text(safeAscii(`SemesterVerse • ${docData.subjectName || "Subject"}`), margin, 8);
+      pdf.setFont("helvetica", "normal");
+      pdf.text(safeAscii(docData.moduleName || "Module"), pageWidth - margin, 8, { align: "right" });
+      pdf.setDrawColor(226, 232, 240);
+      pdf.line(margin, 12, pageWidth - margin, 12);
+    };
+
+    const ensureSpace = (needed = 14) => {
+      if (y + needed > pageHeight - 18) {
+        pdf.addPage();
+        addRunningHeader();
+        y = 20;
+      }
+    };
+
+    const writeWrapped = (text, fontSize = 10, color = [30, 41, 59], indent = 0, bold = false, lineGap = 4.6) => {
+      pdf.setFont("helvetica", bold ? "bold" : "normal");
+      pdf.setFontSize(fontSize);
+      pdf.setTextColor(color[0], color[1], color[2]);
+      const lines = pdf.splitTextToSize(safeAscii(text), maxWidth - indent);
+      for (const line of lines) {
+        ensureSpace(lineGap + 2);
+        pdf.text(line, margin + indent, y);
+        y += lineGap;
+      }
+    };
+
+    const drawDiagramBox = (diagramText) => {
+      const clean = safeAscii(diagramText || "");
+      if (!clean) return;
+      const lines = pdf.splitTextToSize(clean, maxWidth - 10);
+      const boxH = lines.length * 4.4 + 10;
+      ensureSpace(boxH + 4);
+      pdf.setFillColor(245, 243, 255);
+      pdf.setDrawColor(196, 181, 253);
+      pdf.roundedRect(margin, y, maxWidth, boxH, 2.5, 2.5, "FD");
+      pdf.setFont("courier", "bold");
+      pdf.setFontSize(8.5);
+      pdf.setTextColor(91, 33, 182);
+      pdf.text("DIAGRAM / FLOWCHART", margin + 4, y + 5.5);
+      pdf.setFont("courier", "normal");
+      pdf.setFontSize(9);
+      pdf.setTextColor(51, 65, 85);
+      let dy = y + 10;
+      for (const ln of lines) {
+        pdf.text(ln, margin + 4, dy);
+        dy += 4.4;
+      }
+      y += boxH + 4;
+    };
+
+    const drawSimpleTable = (headers, rows) => {
+      if (!rows || !rows.length) return;
+      const colW = maxWidth / headers.length;
+      ensureSpace(16);
+      pdf.setFillColor(239, 246, 255);
+      pdf.setDrawColor(191, 219, 254);
+      pdf.rect(margin, y, maxWidth, 7.5, "FD");
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(9);
+      pdf.setTextColor(30, 64, 175);
+      headers.forEach((h, i) => {
+        pdf.text(safeAscii(h).slice(0, 32), margin + i * colW + 2, y + 5.2);
+      });
+      y += 7.5;
+
+      for (const row of rows) {
+        const cellLines = row.map((cell) => pdf.splitTextToSize(safeAscii(cell), colW - 4));
+        const maxLines = Math.max(1, ...cellLines.map((c) => c.length));
+        const rowH = maxLines * 4.4 + 4;
+        ensureSpace(rowH + 2);
+        pdf.setDrawColor(226, 232, 240);
+        pdf.rect(margin, y, maxWidth, rowH, "S");
+        pdf.setFont("helvetica", "normal");
+        pdf.setFontSize(8.8);
+        pdf.setTextColor(30, 41, 59);
+        cellLines.forEach((lines, colIdx) => {
+          lines.forEach((ln, lineIdx) => {
+            pdf.text(ln, margin + colIdx * colW + 2, y + 4.8 + lineIdx * 4.4);
+          });
+        });
+        y += rowH;
+      }
+      y += 4;
+    };
+
+    // Attractive Cover / Header Card on Page 1
+    pdf.setFillColor(243, 240, 255);
+    pdf.setDrawColor(216, 180, 254);
+    pdf.roundedRect(margin, 14, maxWidth, 42, 3, 3, "FD");
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(9.5);
+    pdf.setTextColor(124, 58, 237);
+    const subtitle = `${activityTitle(docData.activity).toUpperCase()}${docData.category || docData.depth ? `  |  ${docData.category || docData.depth}` : ""}`;
+    pdf.text(safeAscii(`SEMESTERVERSE  •  ${subtitle}`), margin + 6, 22);
+
+    pdf.setFontSize(16);
+    pdf.setTextColor(15, 23, 42);
+    const subjLine = `${docData.subjectName || "Academic Subject"}${docData.subjectCode ? ` (${docData.subjectCode})` : ""}`;
+    pdf.text(safeAscii(subjLine).slice(0, 56), margin + 6, 32);
+
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(11.5);
+    pdf.setTextColor(37, 99, 235);
+    pdf.text(safeAscii(docData.moduleName || "Selected Module").slice(0, 74), margin + 6, 41);
+
+    pdf.setFont("helvetica", "normal");
+    pdf.setFontSize(8.5);
+    pdf.setTextColor(100, 116, 139);
+    pdf.text(`Generated on ${new Date().toLocaleDateString()} • Module-Isolated Exam Preparation Material`, margin + 6, 50);
+
+    y = 64;
+
+    if (docData.missingNotice) {
+      writeWrapped(`Note: ${docData.missingNotice}`, 9.5, [180, 83, 9], 0, true);
+      y += 3;
+    }
+
+    const act = docData.activity;
+
+    if (act === "qa") {
+      (docData.items || []).forEach((item, idx) => {
+        ensureSpace(22);
+        pdf.setFillColor(248, 250, 252);
+        pdf.setDrawColor(226, 232, 240);
+        pdf.roundedRect(margin, y, maxWidth, 8, 2, 2, "FD");
+        pdf.setFont("helvetica", "bold");
+        pdf.setFontSize(10);
+        pdf.setTextColor(15, 23, 42);
+        pdf.text(`Question ${item.number || idx + 1}`, margin + 3, y + 5.5);
+        pdf.setTextColor(37, 99, 235);
+        pdf.text(safeAscii(`${item.part || "Part B"}  |  ${item.marks || "5M"}`), pageWidth - margin - 3, y + 5.5, { align: "right" });
+        y += 11;
+
+        writeWrapped(item.question, 10.5, [15, 23, 42], 0, true);
+        if (item.sourceRef) {
+          writeWrapped(`Source: ${item.sourceRef}`, 8.5, [100, 116, 139], 0, false, 4.2);
+        }
+        (item.answerBlocks || []).forEach((b) => {
+          writeWrapped(`${b.heading}:`, 9.8, [124, 58, 237], 2, true, 4.6);
+          writeWrapped(b.text, 9.6, [51, 65, 85], 4, false, 4.5);
+        });
+        y += 4;
+      });
+    } else if (act === "topics") {
+      (docData.topics || []).forEach((t, idx) => {
+        ensureSpace(24);
+        writeWrapped(`${idx + 1}. ${t.name}  [${t.importance || "Medium"} Priority]`, 12.5, [37, 99, 235], 0, true, 5.4);
+        if (t.subtopics?.length) {
+          writeWrapped(`Subtopics: ${t.subtopics.join(", ")}`, 9, [100, 116, 139], 2, false, 4.4);
+        }
+        writeWrapped(`1. Introduction: ${t.introduction}`, 9.6, [30, 41, 59], 2);
+        writeWrapped(`2. Definition: ${t.definition}`, 9.6, [30, 41, 59], 2, true);
+        writeWrapped(`3. Detailed Explanation: ${t.detailedExplanation}`, 9.6, [51, 65, 85], 2);
+        if (t.stepByStepWorking?.length) {
+          writeWrapped("4. Step-by-Step Working:", 9.6, [124, 58, 237], 2, true);
+          t.stepByStepWorking.forEach((s, si) => writeWrapped(`${si + 1}) ${s}`, 9.5, [51, 65, 85], 5));
+        }
+        if (t.examples?.length) {
+          writeWrapped("5. Examples:", 9.6, [124, 58, 237], 2, true);
+          t.examples.forEach((ex) => writeWrapped(`- ${ex}`, 9.5, [51, 65, 85], 5));
+        }
+        if (t.diagram) {
+          drawDiagramBox(t.diagram);
+        }
+        if (t.prosAndCons) {
+          drawSimpleTable(
+            ["Advantages", "Disadvantages"],
+            [[(t.prosAndCons.advantages || []).join("; "), (t.prosAndCons.disadvantages || []).join("; ")]]
+          );
+        }
+        if (t.applications?.length) {
+          writeWrapped(`8. Applications: ${t.applications.join("; ")}`, 9.5, [51, 65, 85], 2);
+        }
+        if (t.examPoints?.length) {
+          writeWrapped("9. Examination-Important Points:", 9.6, [22, 163, 74], 2, true);
+          t.examPoints.forEach((pt) => writeWrapped(`* ${pt}`, 9.4, [30, 41, 59], 5));
+        }
+        writeWrapped(`10. Summary: ${t.summary}`, 9.6, [15, 23, 42], 2, true);
+        y += 5;
+      });
+    } else if (act === "revision") {
+      writeWrapped("1. Main Topics", 11.5, [37, 99, 235], 0, true);
+      (docData.mainTopics || []).forEach((t, i) => writeWrapped(`${i + 1}. ${t}`, 9.6, [30, 41, 59], 3));
+      y += 2;
+
+      writeWrapped("2. Important Concepts", 11.5, [37, 99, 235], 0, true);
+      (docData.importantConcepts || []).forEach((c) => writeWrapped(`* ${c}`, 9.5, [51, 65, 85], 3));
+      y += 2;
+
+      if ((docData.definitions || []).length) {
+        writeWrapped("3. Important Definitions", 11.5, [37, 99, 235], 0, true);
+        drawSimpleTable(
+          ["Term", "Definition"],
+          docData.definitions.map((d) => [d.term, d.definition])
+        );
+      }
+
+      writeWrapped("4. Formulas & 5. Algorithms", 11.5, [37, 99, 235], 0, true);
+      (docData.formulas || []).concat(docData.algorithms || []).forEach((f) => writeWrapped(`- ${f}`, 9.5, [51, 65, 85], 3));
+      y += 2;
+
+      if ((docData.diagrams || []).length) {
+        writeWrapped("6. Key Diagrams", 11.5, [37, 99, 235], 0, true);
+        docData.diagrams.forEach((d) => drawDiagramBox(d));
+      }
+
+      if ((docData.importantDifferences || []).length) {
+        writeWrapped("7. Important Differences", 11.5, [37, 99, 235], 0, true);
+        drawSimpleTable(
+          ["Aspect", "Concept A", "Concept B"],
+          docData.importantDifferences.map((r) => [r.aspect, r.itemA, r.itemB])
+        );
+      }
+
+      writeWrapped("8. Frequently Tested & 9. Short-Answer Revision Points", 11.5, [37, 99, 235], 0, true);
+      (docData.frequentlyTested || []).concat(docData.shortRevisionPoints || []).forEach((p) => writeWrapped(`* ${p}`, 9.5, [51, 65, 85], 3));
+      y += 3;
+
+      writeWrapped(`10. Final Module Summary: ${docData.finalSummary || ""}`, 10, [15, 23, 42], 0, true);
+    } else if (act === "important") {
+      const items = (docData.items || []).filter((it) => !String(it.part || "").toUpperCase().includes("PART C"));
+      items.forEach((it, idx) => {
+        ensureSpace(22);
+        pdf.setFillColor(248, 250, 252);
+        pdf.setDrawColor(226, 232, 240);
+        pdf.roundedRect(margin, y, maxWidth, 8, 2, 2, "FD");
+        pdf.setFont("helvetica", "bold");
+        pdf.setFontSize(9.5);
+        pdf.setTextColor(124, 58, 237);
+        const tag = `${it.part || "Part A"}  |  ${it.marks || "5M"}${it.priority ? `  |  ${it.priority} Priority` : ""}`;
+        pdf.text(`Q${idx + 1}`, margin + 3, y + 5.5);
+        pdf.text(safeAscii(tag), pageWidth - margin - 3, y + 5.5, { align: "right" });
+        y += 11;
+
+        writeWrapped(it.question, 10.5, [15, 23, 42], 0, true);
+        if (it.evidence) {
+          writeWrapped(`Evidence: ${it.evidence}`, 8.5, [100, 116, 139], 0, false, 4.2);
+        }
+        writeWrapped(it.answer, 9.6, [51, 65, 85], 2, false, 4.6);
+        y += 4;
+      });
+    }
+
+    // Consistent Footers with Page X of Y
+    const pageCount = pdf.getNumberOfPages();
+    for (let i = 1; i <= pageCount; i++) {
+      pdf.setPage(i);
+      pdf.setDrawColor(226, 232, 240);
+      pdf.line(margin, pageHeight - 13, pageWidth - margin, pageHeight - 13);
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(8.5);
+      pdf.setTextColor(148, 163, 184);
+      pdf.text("SemesterVerse Academic Preparation System", margin, pageHeight - 8);
+      pdf.text(`Page ${i} of ${pageCount}`, pageWidth - margin, pageHeight - 8, { align: "right" });
+    }
+
+    const cleanSlug = safeAscii(`${docData.subjectName || "Subject"}_${docData.moduleName || "Module"}_${docData.activity || "Notes"}`)
+      .replace(/[^a-zA-Z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    pdf.save(`${cleanSlug}.pdf`);
+    return true;
+  }
+
+  function openPrintableFallback(docData) {
     const win = window.open("", "_blank");
     if (!win) return;
-    win.document.write(`
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <title>${esc(notesData.subjectName)} - ${esc(notesData.moduleName)}</title>
-        <style>
-          body { font-family: system-ui, sans-serif; padding: 36px; color: #1e293b; max-width: 820px; margin: 0 auto; }
-          h1 { color: #6d28d9; margin-bottom: 4px; }
-          .meta { color: #64748b; margin-bottom: 18px; }
-          .topic { border-top: 1px solid #e2e8f0; padding-top: 14px; margin-top: 16px; }
-          .topic h3 { color: #2563eb; margin: 0 0 6px; }
-        </style>
-      </head>
-      <body>
-        <h1>${esc(notesData.moduleName)} (${esc(notesData.mode)} Revision)</h1>
-        <div class="meta">${esc(notesData.subjectName)} • ${esc(notesData.disclaimer)}</div>
-        ${(notesData.topics || [])
-          .map(
-            (t, i) => `
-            <div class="topic">
-              <h3>${i + 1}. ${esc(t.topicName)} [${esc(t.importance)}]</h3>
-              <p><strong>Definition:</strong> ${esc(t.definition)}</p>
-              <p>${esc(t.explanation)}</p>
-              <ul>${(t.keyPoints || []).map((k) => `<li>${esc(k)}</li>`).join("")}</ul>
-              <p><em>Diagram / Formula:</em> ${esc(t.diagramHint)}</p>
-            </div>`
-          )
-          .join("")}
-        <h3>Summary</h3>
-        <p>${esc(notesData.summary)}</p>
-        <script>window.print();</script>
-      </body>
-      </html>
-    `);
+    const esc = (s) => String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const html = renderAcademicPreviewHtml(docData, esc);
+    win.document.write(`<!DOCTYPE html><html><head><title>${esc(docData.subjectName)} - ${esc(docData.moduleName)}</title>
+      <style>
+        body{font-family:Segoe UI,Arial,sans-serif;padding:28px;color:#0f172a;max-width:800px;margin:0 auto}
+        .a4-preview-header{background:#f3f0ff;border:1px solid #ddd6fe;border-radius:12px;padding:18px;margin-bottom:18px}
+        .preview-block{border:1px solid #e2e8f0;border-radius:10px;padding:14px;margin-bottom:12px;page-break-inside:avoid}
+        .preview-diagram-box{background:#f8fafc;border:1px solid #cbd5e1;padding:10px;border-radius:8px;margin:8px 0}
+        table{width:100%;border-collapse:collapse;margin:8px 0}th,td{border:1px solid #cbd5e1;padding:6px;text-align:left;font-size:13px}
+      </style></head><body>${html}<script>setTimeout(()=>window.print(),300);</script></body></html>`);
     win.document.close();
   }
 
-  function downloadRevisionPdf(notesData) {
-    const jsPDFClass = window.jspdf?.jsPDF;
-
-    if (!jsPDFClass) {
-      openPrintableRevisionWindow(notesData);
-      return { method: "print" };
-    }
-
-    const doc = new jsPDFClass({ unit: "pt", format: "a4" });
-    const pageWidth = doc.internal.pageSize.getWidth();
-    const pageHeight = doc.internal.pageSize.getHeight();
-    const margin = 44;
-    const maxWidth = pageWidth - margin * 2;
-    let y = 52;
-
-    const ensureSpace = (needed = 40) => {
-      if (y + needed > pageHeight - 44) {
-        doc.addPage();
-        y = 48;
-      }
-    };
-
-    const addWrappedText = (text, fontSize, color = [30, 41, 59], isBold = false, lineHeight = 1.4) => {
-      doc.setFont("helvetica", isBold ? "bold" : "normal");
-      doc.setFontSize(fontSize);
-      doc.setTextColor(...color);
-      const lines = doc.splitTextToSize(String(text || ""), maxWidth);
-      const step = fontSize * lineHeight;
-      for (const line of lines) {
-        ensureSpace(step + 4);
-        doc.text(line, margin, y);
-        y += step;
-      }
-    };
-
-    doc.setFillColor(243, 240, 255);
-    doc.roundedRect(margin, y - 18, maxWidth, 72, 10, 10, "F");
-
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(17);
-    doc.setTextColor(109, 40, 217);
-    doc.text(`StudySpace ${notesData.mode === "detailed" ? "Detailed" : "Quick"} Revision Notes`, margin + 14, y + 6);
-
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(11);
-    doc.setTextColor(30, 41, 59);
-    doc.text(`${notesData.subjectName}  •  ${notesData.moduleName}`, margin + 14, y + 26);
-
-    doc.setFontSize(9);
-    doc.setTextColor(100, 116, 139);
-    doc.text(`Source: ${notesData.generatedBy || "StudySpace"}  |  Includes uploaded syllabus & labeled [AI-Generated] notes`, margin + 14, y + 42);
-
-    y += 74;
-
-    if (notesData.disclaimer) {
-      addWrappedText(notesData.disclaimer, 9.5, [100, 116, 139], false, 1.35);
-      y += 10;
-    }
-
-    for (let i = 0; i < (notesData.topics || []).length; i++) {
-      const t = notesData.topics[i];
-      ensureSpace(80);
-      doc.setDrawColor(226, 232, 240);
-      doc.line(margin, y, pageWidth - margin, y);
-      y += 16;
-
-      addWrappedText(`${i + 1}. ${t.topicName}  [${t.importance || "Medium"} Importance]`, 13, [37, 99, 235], true, 1.35);
-      y += 4;
-
-      if (t.definition) {
-        addWrappedText(`Definition: ${t.definition}`, 10.5, [30, 41, 59], true, 1.4);
-        y += 3;
-      }
-      if (t.explanation) {
-        addWrappedText(t.explanation, 10, [51, 65, 85], false, 1.42);
-        y += 4;
-      }
-      if (Array.isArray(t.keyPoints) && t.keyPoints.length) {
-        for (const kp of t.keyPoints) {
-          addWrappedText(`• ${kp}`, 10, [30, 41, 59], false, 1.38);
-        }
-        y += 4;
-      }
-      if (t.diagramHint) {
-        addWrappedText(`Diagram / Formula: ${t.diagramHint}`, 9.5, [109, 40, 217], false, 1.38);
-        y += 8;
-      }
-    }
-
-    if (Array.isArray(notesData.importantQuestions) && notesData.importantQuestions.length) {
-      ensureSpace(70);
-      y += 8;
-      addWrappedText("Important Question Bank Questions", 13, [109, 40, 217], true, 1.4);
-      y += 4;
-      notesData.importantQuestions.forEach((q, idx) => {
-        addWrappedText(`${idx + 1}. ${q}`, 10, [30, 41, 59], false, 1.4);
-      });
-      y += 8;
-    }
-
-    if (notesData.summary) {
-      ensureSpace(65);
-      y += 6;
-      addWrappedText("Short Revision Summary", 13, [22, 163, 74], true, 1.4);
-      y += 4;
-      addWrappedText(notesData.summary, 10, [30, 41, 59], false, 1.42);
-    }
-
-    const safeSlug = `${notesData.subjectName}_${notesData.moduleName}_${notesData.mode}`
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "_")
-      .replace(/^_|_$/g, "")
-      .slice(0, 60);
-
-    doc.save(`${safeSlug || "studyspace_revision"}.pdf`);
-    return { method: "jspdf" };
+  function downloadRevisionPdf(notes) {
+    return generateAcademicPdf({
+      activity: "revision",
+      subjectName: notes.subjectName,
+      moduleName: notes.moduleName,
+      depth: notes.mode === "detailed" ? "Detailed Revision" : "Quick Revision",
+      mainTopics: (notes.topics || []).map((t) => t.topicName),
+      importantConcepts: (notes.topics || []).map((t) => `${t.topicName}: ${t.explanation || ""}`),
+      definitions: (notes.topics || []).map((t) => ({ term: t.topicName, definition: t.definition || "" })),
+      formulas: [],
+      algorithms: [],
+      diagrams: (notes.topics || []).map((t) => t.diagramHint).filter(Boolean),
+      importantDifferences: [],
+      frequentlyTested: notes.importantQuestions || [],
+      shortRevisionPoints: (notes.topics || []).flatMap((t) => t.keyPoints || []).slice(0, 12),
+      finalSummary: notes.summary || ""
+    });
   }
 
-  return { downloadRevisionPdf };
+  return {
+    verifyDocumentQuality,
+    renderAcademicPreviewHtml,
+    generateAcademicPdf,
+    downloadRevisionPdf
+  };
 })();

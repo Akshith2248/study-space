@@ -233,8 +233,12 @@ window.StudySpace.ViewsPlanner = (() => {
     root.innerHTML = `
       <section class="page-header">
         <div class="page-title-group">
-          <h2>Settings</h2>
-          <p>Manage your username, B.Tech year, and workspace data.</p>
+          <h2>Student Profile &amp; Account Settings</h2>
+          <p>Update your academic profile, manage your notes &amp; workspace data, or sign out.</p>
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button type="button" class="btn btn-secondary btn-sm" id="profOpenNotesBtn">Topic Notes &amp; Reminders</button>
+          <button type="button" class="btn btn-danger btn-sm" id="profLogoutBtn">Log Out</button>
         </div>
       </section>
 
@@ -299,6 +303,15 @@ window.StudySpace.ViewsPlanner = (() => {
       </section>
     `;
 
+    document.getElementById("profOpenNotesBtn")?.addEventListener("click", () => {
+      ctx.navigate("notes");
+    });
+
+    document.getElementById("profLogoutBtn")?.addEventListener("click", async () => {
+      await window.StudySpace.Data.logoutStudent();
+      window.location.href = "login.html";
+    });
+
     document.getElementById("profileForm").onsubmit = async (e) => {
       e.preventDefault();
       const updated = await updateStudentProfile(profile.uid, {
@@ -317,6 +330,7 @@ window.StudySpace.ViewsPlanner = (() => {
           s.subjects = [];
           s.questions = [];
           s.resources = [];
+          s.generatedPdfs = [];
         });
         showToast("Workspace cleared.", "warning");
       });
