@@ -16,9 +16,9 @@ window.StudySpace.KeyVault = (() => {
 
   const SUPPORTED_GEMINI_MODELS = [
     { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash (Recommended — Fast & Accurate)" },
+    { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite (Ultra-Fast — High Quota)" },
     { id: "gemini-3.6-flash", label: "Gemini 3.6 Flash (Balanced)" },
     { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen (Frontier Reasoning)" },
-    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash (1M Context)" },
     { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro (Complex Coding & Derivations)" }
   ];
 
@@ -72,7 +72,8 @@ window.StudySpace.KeyVault = (() => {
     if (knownKey && knownKey.trim().length >= 8) {
       out = out.split(knownKey.trim()).join("[REDACTED_KEY]");
     }
-    out = out.replace(/AIza[0-9A-Za-z\-_]{20,}/g, "[REDACTED_KEY]");
+    out = out.replace(/AIza[0-9A-Za-z\-_]{16,}/g, "[REDACTED_KEY]");
+    out = out.replace(/AQ\.[0-9A-Za-z\-_]{16,}/g, "[REDACTED_KEY]");
     out = out.replace(/[?&]key=[^&\s]+/gi, "?key=[REDACTED]");
     return out;
   }

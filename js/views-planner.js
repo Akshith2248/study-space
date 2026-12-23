@@ -56,7 +56,7 @@ window.StudySpace.ViewsPlanner = (() => {
         <div class="form-group">
           <label for="aiKeyInput">Google Gemini API Key ${meta.hasKey ? `(Saved: ${esc(meta.maskedKey)})` : ""}</label>
           <div style="display: flex; gap: 8px;">
-            <input type="password" id="aiKeyInput" class="input-control" autocomplete="off" placeholder="${meta.hasKey ? "Enter new key to change..." : "AIza..."}" />
+            <input type="password" id="aiKeyInput" class="input-control" autocomplete="off" placeholder="${meta.hasKey ? "Enter new key to change..." : "AQ... or AIza..."}" />
             <button type="button" class="btn btn-secondary btn-sm" id="aiToggleVisBtn">Show</button>
           </div>
         </div>
@@ -129,6 +129,15 @@ window.StudySpace.ViewsPlanner = (() => {
         const typedKey = keyInp.value.trim();
         const model = modelSel.value;
         const result = await testGeminiConnection(uidVal, typedKey || undefined, model);
+        if (result.ok && typedKey && KeyVault) {
+          try {
+            await KeyVault.saveGeminiKey(uidVal, typedKey, model);
+            KeyVault.updateKeyMetadata(uidVal, { status: "connected", model, lastTestedAt: new Date().toISOString() });
+            keyInp.value = "";
+          } catch {
+            // ignore auto-save failure if session crypto unavailable
+          }
+        }
         testBtn.disabled = false;
         testBtn.textContent = "Test Connection";
 

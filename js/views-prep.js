@@ -45,6 +45,8 @@ window.StudySpace.ViewsPrep = (() => {
     failedQIds: new Set(),
     failedMessages: {},
     batchProgress: null,
+    batchError: "",
+    stopRequested: false,
     topicChoice: "ALL",
     topicDepth: "Medium",
     revisionDepth: "Standard Revision",
@@ -62,6 +64,8 @@ window.StudySpace.ViewsPrep = (() => {
       workflowState.failedQIds = new Set();
       workflowState.failedMessages = {};
       workflowState.batchProgress = null;
+      workflowState.batchError = "";
+      workflowState.stopRequested = false;
       workflowState.topicChoice = "ALL";
       workflowState.generatedDoc = null;
       workflowState.loading = false;
@@ -72,6 +76,7 @@ window.StudySpace.ViewsPrep = (() => {
         workflowState.selectedQIds = new Set();
         workflowState.generatingQIds = new Set();
         workflowState.failedQIds = new Set();
+        workflowState.batchError = "";
         workflowState.generatedDoc = null;
       }
       if (preModuleId && workflowState.moduleId !== preModuleId) {
@@ -79,6 +84,7 @@ window.StudySpace.ViewsPrep = (() => {
         workflowState.selectedQIds = new Set();
         workflowState.generatingQIds = new Set();
         workflowState.failedQIds = new Set();
+        workflowState.batchError = "";
         workflowState.generatedDoc = null;
       }
     }
@@ -396,11 +402,21 @@ window.StudySpace.ViewsPrep = (() => {
           ${
             bp
               ? `<div class="sv-progress-wrap">
-                  <div style="display: flex; justify-content: space-between; font-size: 0.82rem; font-weight: 700; margin-bottom: 6px;">
+                  <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 0.82rem; font-weight: 700; margin-bottom: 6px;">
                     <span>${esc(bp.currentLabel || "Generating answers...")}</span>
-                    <span>${bp.done} / ${bp.total} (${bpPct}%)</span>
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                      <span>${bp.done} / ${bp.total} (${bpPct}%)</span>
+                      <button type="button" class="btn btn-danger btn-sm" id="qaStopBatchBtn" style="padding: 3px 10px; font-size: 0.74rem;">Stop</button>
+                    </div>
                   </div>
                   <div class="progress-bar-track"><div class="progress-bar-fill purple" style="width: ${bpPct}%;"></div></div>
+                </div>`
+              : ""
+          }
+          ${
+            workflowState.batchError
+              ? `<div class="preview-notice" style="background: var(--red-bg); border-color: var(--red-mid); color: var(--red-accent); margin-bottom: 12px;">
+                  <strong>Stopped:</strong> ${esc(workflowState.batchError)}
                 </div>`
               : ""
           }
@@ -676,13 +692,34 @@ window.StudySpace.ViewsPrep = (() => {
     }
 
     workflowState.loading = true;
-    workflowState.batchProgress = { done: 0, total: orderedQueue.length, currentLabel: "Validating BYOK key..." };
+    workflowState.batchError = "";
+    workflowState.stopRequested = false;
+    workflowState.batchProgress = { done: 0, total: orderedQueue.length, currentLabel: "Testing Gemini API key connection..." };
     renderPrepView(root, ctx, "qa");
+
+    // Pre-flight key connection check so invalid/leaked/unpropagated keys fail in seconds instead of stalling all questions
+    const keyMeta = KV ? KV.getKeyMeta(profile.uid) : null;
+    if (keyMeta && keyMeta.status !== "connected" && typeof window.StudySpace.AiService?.testGeminiConnection === "function") {
+      const conn = await window.StudySpace.AiService.testGeminiConnection(profile.uid);
+      if (!conn.ok) {
+        workflowState.loading = false;
+        workflowState.batchProgress = null;
+        workflowState.batchError = conn.message || "Gemini API key connection test failed.";
+        showToast(workflowState.batchError, "warning");
+        renderPrepView(root, ctx, "qa");
+        return;
+      }
+    }
 
     let successCount = 0;
     let failCount = 0;
+    let consecutiveFailures = 0;
 
     for (let i = 0; i < orderedQueue.length; i++) {
+      if (workflowState.stopRequested) {
+        workflowState.batchError = "Generation stopped by user. Any completed answers remain saved.";
+        break;
+      }
       const q = orderedQueue[i];
       workflowState.generatingQIds = new Set([q.id]);
       workflowState.batchProgress = {
@@ -718,17 +755,32 @@ window.StudySpace.ViewsPrep = (() => {
         workflowState.failedQIds.delete(q.id);
         delete workflowState.failedMessages[q.id];
         successCount += 1;
+        consecutiveFailures = 0;
+        const partialFiltered = (state.questions || []).filter(
+          (x) =>
+            x.subjectId === subject.id &&
+            x.moduleId === mod.id &&
+            (workflowState.qaCategory === "All Parts" || String(x.part || "").toLowerCase() === workflowState.qaCategory.toLowerCase())
+        );
+        workflowState.generatedDoc = buildModuleDocFromSavedQuestions(subject, mod, partialFiltered);
       } catch (err) {
         workflowState.failedQIds.add(q.id);
         workflowState.failedMessages[q.id] = err.message || "Gemini API request failed";
         failCount += 1;
+        consecutiveFailures += 1;
+
+        if (err.isFatalAuth || (consecutiveFailures >= 2 && successCount === 0)) {
+          workflowState.batchError = err.message || "Gemini request failed repeatedly. Check API key or switch model.";
+          workflowState.generatingQIds.delete(q.id);
+          break;
+        }
       } finally {
         workflowState.generatingQIds.delete(q.id);
       }
 
       // Gentle spacing between individual Gemini requests to avoid rate spikes
-      if (i < orderedQueue.length - 1) {
-        await new Promise((r) => setTimeout(r, 400));
+      if (i < orderedQueue.length - 1 && !workflowState.stopRequested) {
+        await new Promise((r) => setTimeout(r, 350));
       }
     }
 
@@ -792,6 +844,11 @@ window.StudySpace.ViewsPrep = (() => {
             selBtn.disabled = cnt === 0 || workflowState.loading;
           }
         });
+      });
+
+      document.getElementById("qaStopBatchBtn")?.addEventListener("click", () => {
+        workflowState.stopRequested = true;
+        showToast("Stopping after current question finishes...", "info");
       });
 
       document.getElementById("qaGenModuleBtn")?.addEventListener("click", () => {

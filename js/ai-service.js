@@ -81,106 +81,237 @@ window.StudySpace.AiService = (() => {
   }
 
   /* ============================================================================
-     BYOK GOOGLE GEMINI CLIENT (Official v1beta Interactions + generateContent fallback)
+     BYOK GOOGLE GEMINI CLIENT (Official v1beta generateContent + interactions fallback)
      Security: Key passed strictly in x-goog-api-key header, NEVER in URL or logs.
      ============================================================================ */
-  async function invokeGeminiDirect({ apiKey, model = "gemini-3.8-flash", promptText, imagesB64 = [] }) {
+  function buildGeminiFriendlyError(status, rawMsg, cleanKey) {
+    const cleanMsg = safeRedact(rawMsg || `Gemini HTTP ${status}`, cleanKey);
+    const low = cleanMsg.toLowerCase();
+    const isAqKey = cleanKey.startsWith("AQ.");
+
+    let friendly = cleanMsg;
+    let isFatalAuth = false;
+    let isRateLimit = status === 429;
+
+    if (low.includes("reported as leaked") || low.includes("leaked")) {
+      isFatalAuth = true;
+      friendly = "This Google Gemini API key was blocked because Google detected it as leaked/exposed. Generate a brand-new private key in Google AI Studio and never share it.";
+    } else if (
+      status === 401 ||
+      status === 403 ||
+      low.includes("api key not valid") ||
+      low.includes("api_key_invalid") ||
+      low.includes("permission_denied") ||
+      low.includes("unauthenticated") ||
+      low.includes("access_token_type_unsupported")
+    ) {
+      isFatalAuth = true;
+      friendly = isAqKey
+        ? `${cleanMsg}. Note: Brand-new AI Studio authorization keys (AQ...) can take ~60 seconds to activate, and keys shared publicly are auto-blocked by Google.`
+        : `${cleanMsg}. Please check your key in Google AI Studio (Profile -> AI Settings).`;
+    } else if (status === 404 || low.includes("not found for api version")) {
+      isFatalAuth = true;
+      friendly = `Selected Gemini model is unavailable for this key (${cleanMsg}). Try switching to Gemini 3.8 Flash or Gemini 3.5 Flash-Lite in AI Settings.`;
+    } else if (status === 429 || low.includes("quota") || low.includes("resource_exhausted") || low.includes("rate limit")) {
+      isRateLimit = true;
+      friendly = `Gemini rate limit / quota reached (${cleanMsg}). Wait 30–60s or switch to Gemini 3.5 Flash-Lite for higher free-tier RPM.`;
+    }
+
+    const err = new Error(friendly);
+    err.status = status;
+    err.isFatalAuth = isFatalAuth;
+    err.isRateLimit = isRateLimit;
+    return err;
+  }
+
+  async function fetchWithTimeout(url, options, timeoutMs = 28000) {
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      return await fetch(url, controller ? { ...options, signal: controller.signal } : options);
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        const timeoutErr = new Error(`Gemini request timed out after ${Math.round(timeoutMs / 1000)}s. Check network speed or switch to Gemini 3.5 Flash-Lite.`);
+        timeoutErr.isTimeout = true;
+        throw timeoutErr;
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function buildThinkingConfigForModel(modelId) {
+    const m = String(modelId || "").toLowerCase();
+    if (m.includes("3.5-flash-lite") || m.includes("3.1-flash-lite") || m.includes("3-flash")) {
+      return { thinkingLevel: "MINIMAL" };
+    }
+    if (m.includes("3.8-flash") || m.includes("3.6-flash") || m.includes("gemini-4")) {
+      return { thinkingLevel: "LOW" };
+    }
+    if (m.includes("2.5-flash")) {
+      return { thinkingBudget: 0 };
+    }
+    return null;
+  }
+
+  async function invokeGeminiDirect({
+    apiKey,
+    model = "gemini-3.8-flash",
+    promptText,
+    imagesB64 = [],
+    expectJson = false,
+    timeoutMs = 28000
+  }) {
     const cleanKey = String(apiKey || "").trim();
-    if (!cleanKey) throw new Error("Gemini API key is required.");
+    if (!cleanKey) {
+      const e = new Error("Gemini API key is required.");
+      e.isFatalAuth = true;
+      throw e;
+    }
 
     const cleanModel = String(model || "gemini-3.8-flash").trim();
-    let inputPayload = promptText;
-    if (Array.isArray(imagesB64) && imagesB64.length > 0) {
-      inputPayload = [{ type: "text", text: promptText }];
-      for (const img of imagesB64.slice(0, 8)) {
+
+    const buildParts = () => {
+      const parts = [{ text: promptText }];
+      for (const img of (imagesB64 || []).slice(0, 8)) {
         const rawImg = typeof img === "object" && img !== null ? img.dataUrl || "" : String(img);
         const cleanImg = rawImg.split(",").pop();
         if (cleanImg) {
-          inputPayload.push({
-            type: "image",
-            data: cleanImg,
-            mime_type: "image/jpeg"
+          parts.push({
+            inlineData: { mimeType: "image/jpeg", data: cleanImg }
           });
         }
       }
-    }
+      return parts;
+    };
 
-    const runInteractions = async () => {
-      const res = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": cleanKey
-        },
-        body: JSON.stringify({
-          model: cleanModel,
-          input: inputPayload,
-          store: false
-        })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const errMsg = data?.error?.message || `Gemini HTTP ${res.status}`;
-        const err = new Error(safeRedact(errMsg, cleanKey));
-        err.status = res.status;
-        throw err;
+    const runGenerateContent = async (includeThinkingConfig = true) => {
+      const generationConfig = {};
+      if (expectJson) generationConfig.responseMimeType = "application/json";
+      if (includeThinkingConfig) {
+        const tc = buildThinkingConfigForModel(cleanModel);
+        if (tc) generationConfig.thinkingConfig = tc;
       }
 
+      const bodyObj = { contents: [{ parts: buildParts() }] };
+      if (Object.keys(generationConfig).length > 0) {
+        bodyObj.generationConfig = generationConfig;
+      }
+
+      const res = await fetchWithTimeout(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": cleanKey
+          },
+          body: JSON.stringify(bodyObj)
+        },
+        timeoutMs
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const retryAfterRaw = res.headers?.get?.("retry-after");
+        const err = buildGeminiFriendlyError(res.status, data?.error?.message || `Gemini HTTP ${res.status}`, cleanKey);
+        if (retryAfterRaw) {
+          const sec = parseInt(retryAfterRaw, 10);
+          if (!Number.isNaN(sec) && sec > 0) err.retryAfterMs = Math.min(8000, Math.max(2000, sec * 1000));
+        }
+        throw err;
+      }
+      const txt = (data.candidates?.[0]?.content?.parts || [])
+        .filter((p) => !p.thought && typeof p.text === "string")
+        .map((p) => p.text)
+        .join("\n")
+        .trim();
+      if (!txt) {
+        const reason = data.candidates?.[0]?.finishReason || data.promptFeedback?.blockReason || "empty response";
+        throw new Error(`Gemini returned no text (${reason}). Please retry.`);
+      }
+      return txt;
+    };
+
+    const runInteractionsFallback = async () => {
+      let inputPayload = promptText;
+      if (Array.isArray(imagesB64) && imagesB64.length > 0) {
+        inputPayload = [{ type: "text", text: promptText }];
+        for (const img of imagesB64.slice(0, 8)) {
+          const rawImg = typeof img === "object" && img !== null ? img.dataUrl || "" : String(img);
+          const cleanImg = rawImg.split(",").pop();
+          if (cleanImg) {
+            inputPayload.push({ type: "image", data: cleanImg, mime_type: "image/jpeg" });
+          }
+        }
+      }
+      const res = await fetchWithTimeout(
+        "https://generativelanguage.googleapis.com/v1beta/interactions",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": cleanKey
+          },
+          body: JSON.stringify({
+            model: cleanModel,
+            input: inputPayload,
+            generation_config: { thinking_level: "low" },
+            store: false
+          })
+        },
+        timeoutMs
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw buildGeminiFriendlyError(res.status, data?.error?.message || `Gemini HTTP ${res.status}`, cleanKey);
+      }
       const chunks = [];
-      for (const step of data.steps || []) {
-        if (step.type === "model_output") {
-          for (const item of step.content || []) {
-            if (item.type === "text" && item.text) chunks.push(item.text);
+      if (typeof data.output_text === "string" && data.output_text.trim()) {
+        chunks.push(data.output_text.trim());
+      }
+      if (!chunks.length) {
+        for (const step of data.steps || []) {
+          if (step.type === "model_output") {
+            for (const item of step.content || []) {
+              if (item.type === "text" && item.text) chunks.push(item.text);
+            }
           }
         }
       }
       if (!chunks.length) {
         for (const out of data.outputs || []) {
-          if (out.type === "text" && out.text) chunks.push(out.text);
+          if ((out.type === "text" || (!out.type && out.text)) && out.text) chunks.push(out.text);
         }
       }
-      return chunks.join("\n").trim();
+      const txt = chunks.join("\n").trim();
+      if (!txt) {
+        throw new Error("Gemini Interactions API returned an empty output.");
+      }
+      return txt;
     };
 
     try {
-      return await runInteractions();
+      return await runGenerateContent(true);
     } catch (err) {
-      if (err.status === 429) {
-        await new Promise((r) => setTimeout(r, 1500));
-        return await runInteractions();
+      if (err.isFatalAuth || err.isTimeout) throw err;
+
+      if (err.isRateLimit) {
+        const waitMs = err.retryAfterMs || 4000;
+        await new Promise((r) => setTimeout(r, waitMs));
+        return await runGenerateContent(true);
       }
-      // If an older or preview model only routes via models/{model}:generateContent
-      if (err.status === 400 || err.status === 404) {
-        const parts = [{ text: promptText }];
-        for (const img of (imagesB64 || []).slice(0, 8)) {
-          const rawImg = typeof img === "object" && img !== null ? img.dataUrl || "" : String(img);
-          const cleanImg = rawImg.split(",").pop();
-          if (cleanImg) {
-            parts.push({
-              inlineData: { mimeType: "image/jpeg", data: cleanImg }
-            });
-          }
+
+      // If thinkingConfig isn't recognized by a specific preview/model version, retry plain generateContent, then interactions
+      if (err.status === 400 && /thinking|generationConfig|unknown name/i.test(err.message || "")) {
+        try {
+          return await runGenerateContent(false);
+        } catch (err2) {
+          if (err2.isFatalAuth) throw err2;
+          return await runInteractionsFallback();
         }
-        const gcRes = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "x-goog-api-key": cleanKey
-            },
-            body: JSON.stringify({ contents: [{ parts }] })
-          }
-        );
-        const gcData = await gcRes.json().catch(() => ({}));
-        if (!gcRes.ok) {
-          const m = gcData?.error?.message || `Gemini HTTP ${gcRes.status}`;
-          throw new Error(safeRedact(m, cleanKey));
-        }
-        const txt = (gcData.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("\n").trim();
-        if (txt) return txt;
       }
-      throw new Error(safeRedact(err.message || "Gemini request failed.", cleanKey));
+      throw err;
     }
   }
 
@@ -189,13 +320,15 @@ window.StudySpace.AiService = (() => {
     const key = String(rawKeyOptional || (KV ? await KV.getDecryptedGeminiKey(uid) : "")).trim();
     const targetModel = modelId || KV?.getKeyMeta(uid)?.model || "gemini-3.8-flash";
     if (!key) {
-      return { ok: false, message: "No Gemini API key provided." };
+      return { ok: false, isFatalAuth: true, message: "No Gemini API key provided." };
     }
     try {
       const reply = await invokeGeminiDirect({
         apiKey: key,
         model: targetModel,
-        promptText: "Reply with the single word OK."
+        promptText: "Reply with the single word OK.",
+        expectJson: false,
+        timeoutMs: 12000
       });
       if (KV) {
         KV.updateKeyMetadata(uid, { status: "connected", model: targetModel, lastTestedAt: new Date().toISOString() });
@@ -205,7 +338,13 @@ window.StudySpace.AiService = (() => {
       if (KV) {
         KV.updateKeyMetadata(uid, { status: "error" });
       }
-      return { ok: false, model: targetModel, message: safeRedact(err.message || "Connection test failed.", key) };
+      return {
+        ok: false,
+        model: targetModel,
+        isFatalAuth: Boolean(err.isFatalAuth),
+        isRateLimit: Boolean(err.isRateLimit),
+        message: safeRedact(err.message || "Connection test failed.", key)
+      };
     }
   }
 
@@ -864,7 +1003,9 @@ Return ONLY valid JSON:
     const raw = await invokeGeminiDirect({
       apiKey: byokKey,
       model: selectedModel,
-      promptText: singlePrompt
+      promptText: singlePrompt,
+      expectJson: true,
+      timeoutMs: 32000
     });
 
     const parsed = parseJsonFromLlm(raw);
@@ -902,7 +1043,7 @@ Return ONLY valid JSON:
         const imgs = sources.flatMap((s) => s.pageImages || []).slice(0, 8);
         const combinedTxt = sources.map((s) => `=== ${s.filename} ===\n${(s.text || "").slice(0, 12000)}`).join("\n\n");
         const prompt = `Extract complete Question Bank & syllabus structure from these pages. Preserve EVERY complete original question verbatim (including continuation lines, math symbols, recurrence relations, and numbers), originalNumber (e.g. Q1), part (Part A/B/C), marks (2M/5M/10M), moduleNumber, sourceRef, and pageNumber. Do NOT invent missing parts—set "needsReview": true if any question text is cut off or depends on an unreadable figure. Return ONLY valid JSON with subjectName, subjectCode, modules, questions.\n\n${combinedTxt.slice(0, 26000)}`;
-        const raw = await invokeGeminiDirect({ apiKey: byokKey, model, promptText: prompt, imagesB64: imgs });
+        const raw = await invokeGeminiDirect({ apiKey: byokKey, model, promptText: prompt, imagesB64: imgs, expectJson: true, timeoutMs: 30000 });
         const parsed = parseJsonFromLlm(raw);
         if (parsed && Array.isArray(parsed.modules)) {
           parsed.questions = (parsed.questions || []).map((q) => {
