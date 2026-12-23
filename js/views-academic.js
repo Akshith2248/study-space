@@ -61,184 +61,80 @@ window.StudySpace.ViewsAcademic = (() => {
      1. HOME PAGE REDESIGN ("WHAT DO YOU WANT TO STUDY TODAY?")
      ============================================================================ */
   function renderDashboardView(root, ctx) {
-    const { profile, state, esc, navigate, mutateState, showToast } = ctx;
-    const recentPdfs = (state.generatedPdfs || []).slice(0, 5);
-    const materials = (state.materials || []).slice(0, 6);
+    const { profile, state, esc, navigate } = ctx;
 
     root.innerHTML = `
-      <!-- Welcome Section -->
-      <section class="sv-hero">
+      <!-- Welcome Section (Minimalist Header) -->
+      <section class="sv-hero planes-hero-dark">
         <div>
           <span class="sv-hero-greeting">Welcome back, ${esc(profile.name)} • B.Tech ${esc(profile.year || "Student")}</span>
           <h1>What do you want to study today?</h1>
-          <p>Analyze your syllabus, Question Bank, and study notes once — then prepare strictly module-by-module and download structured exam-ready PDFs.</p>
         </div>
         <div class="sv-hero-actions">
-          <button type="button" class="btn btn-primary" id="homeAnalyzeBtn">+ Upload &amp; Analyze Materials</button>
-          <button type="button" class="btn btn-soft-blue" id="homeSubjectsBtn">My Subjects (${(state.subjects || []).length})</button>
+          <button type="button" class="btn planes-btn-beige" id="homeAnalyzeBtn">+ Upload Materials</button>
+          <button type="button" class="btn planes-btn-ghost" id="homeSubjectsBtn">My Subjects (${(state.subjects || []).length})</button>
         </div>
       </section>
 
-      <!-- Four Main Academic Preparation Cards -->
-      <section class="sv-prep-grid" aria-label="Academic Preparation Options">
-        <button type="button" class="sv-prep-card accent-blue" data-go-prep="qa">
-          <div>
-            <div class="sv-prep-card-top">
-              <div class="sv-prep-icon blue" aria-hidden="true">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
-                  <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
-                </svg>
+      <!-- Planes-Style White Rounded Showcase Frame on Dark Backdrop -->
+      <section class="planes-stage" aria-label="Academic Preparation Options">
+        <div class="sv-prep-grid" style="margin-bottom: 0;">
+          <button type="button" class="sv-prep-card sf-card" data-go-prep="qa" data-shader-flood data-sf-colors="#5C3D24, #C2996B, #F2DFC4" data-sf-seed="1.1">
+            <div class="sf-layer-base">
+              <div class="planes-card-top">
+                <div class="planes-icon-chip beige" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
+                    <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
+                  </svg>
+                </div>
               </div>
-              <span class="sv-prep-tag">Module-Wise QB</span>
+              <h3 class="planes-card-title">Question &amp; Answers</h3>
             </div>
-            <h3 style="margin-top: 14px;">QUESTION &amp; ANSWERS</h3>
-            <div class="sv-prep-subtitle">Get complete answers from your university Question Bank.</div>
-            <p class="sv-prep-desc">Generate detailed, marks-oriented answers (2M, 5M, 10M) strictly for your chosen module and Part A / B / C category.</p>
-          </div>
-          <div class="sv-prep-footer">
-            <span>Open Question &amp; Answers</span>
-            <span>→</span>
-          </div>
-        </button>
+          </button>
 
-        <button type="button" class="sv-prep-card accent-purple" data-go-prep="topics">
-          <div>
-            <div class="sv-prep-card-top">
-              <div class="sv-prep-icon purple" aria-hidden="true">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M22 10v6M2 10l10-5 10 5-10 5z"></path>
-                  <path d="M6 12v5c3 3 9 3 12 0v-5"></path>
-                </svg>
+          <button type="button" class="sv-prep-card sf-card" data-go-prep="topics" data-shader-flood data-sf-colors="#3B0764, #7C3AED, #C4B5FD" data-sf-seed="2.7">
+            <div class="sf-layer-base">
+              <div class="planes-card-top">
+                <div class="planes-icon-chip violet" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M22 10v6M2 10l10-5 10 5-10 5z"></path>
+                    <path d="M6 12v5c3 3 9 3 12 0v-5"></path>
+                  </svg>
+                </div>
               </div>
-              <span class="sv-prep-tag">Basic • Medium • Advanced</span>
+              <h3 class="planes-card-title">Topics</h3>
             </div>
-            <h3 style="margin-top: 14px;">TOPICS</h3>
-            <div class="sv-prep-subtitle">Understand every concept, step by step.</div>
-            <p class="sv-prep-desc">Learn module-wise topics with adjustable explanation depth, structured workings, examples, diagrams, and exam points.</p>
-          </div>
-          <div class="sv-prep-footer">
-            <span>Explore Module Topics</span>
-            <span>→</span>
-          </div>
-        </button>
+          </button>
 
-        <button type="button" class="sv-prep-card accent-green" data-go-prep="revision">
-          <div>
-            <div class="sv-prep-card-top">
-              <div class="sv-prep-icon green" aria-hidden="true">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M12 20h9"></path>
-                  <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
-                </svg>
+          <button type="button" class="sv-prep-card sf-card" data-go-prep="revision" data-shader-flood data-sf-colors="#072628, #0D9488, #5EEAD4" data-sf-seed="3.9">
+            <div class="sf-layer-base">
+              <div class="planes-card-top">
+                <div class="planes-icon-chip teal" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 20h9"></path>
+                    <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+                  </svg>
+                </div>
               </div>
-              <span class="sv-prep-tag">Quick • Standard • Detailed</span>
+              <h3 class="planes-card-title">Revision</h3>
             </div>
-            <h3 style="margin-top: 14px;">REVISION</h3>
-            <div class="sv-prep-subtitle">Prepare smarter for your examinations.</div>
-            <p class="sv-prep-desc">Get important definitions, concepts, formulas, algorithms, diagrams, and concise revision notes for one selected module.</p>
-          </div>
-          <div class="sv-prep-footer">
-            <span>Build Module Revision</span>
-            <span>→</span>
-          </div>
-        </button>
+          </button>
 
-        <button type="button" class="sv-prep-card accent-indigo" data-go-prep="important">
-          <div>
-            <div class="sv-prep-card-top">
-              <div class="sv-prep-icon indigo" aria-hidden="true">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="10"></circle>
-                  <circle cx="12" cy="12" r="6"></circle>
-                  <circle cx="12" cy="12" r="2"></circle>
-                </svg>
+          <button type="button" class="sv-prep-card sf-card" data-go-prep="important" data-shader-flood data-sf-colors="#450A0A, #B91C1C, #F25C54" data-sf-seed="5.2">
+            <div class="sf-layer-base">
+              <div class="planes-card-top">
+                <div class="planes-icon-chip crimson" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <circle cx="12" cy="12" r="6"></circle>
+                    <circle cx="12" cy="12" r="2"></circle>
+                  </svg>
+                </div>
               </div>
-              <span class="sv-prep-tag">Part A &amp; Part B Only</span>
+              <h3 class="planes-card-title">Important Questions</h3>
             </div>
-            <h3 style="margin-top: 14px;">IMPORTANT QUESTIONS</h3>
-            <div class="sv-prep-subtitle">Focus on the most important examination questions.</div>
-            <p class="sv-prep-desc">Get carefully selected, non-repeated Part A and Part B questions with marks-aligned answers (Part C strictly excluded).</p>
-          </div>
-          <div class="sv-prep-footer">
-            <span>View Important Questions</span>
-            <span>→</span>
-          </div>
-        </button>
-      </section>
-
-      <!-- Lower Section: My Recent Study Materials + My Academic Resources -->
-      <section class="sv-home-lower">
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h3 class="card-title">My Recent Study Materials</h3>
-              <p class="card-subtitle">Recently generated module PDFs ready to preview or download.</p>
-            </div>
-            <button type="button" class="btn btn-secondary btn-sm" id="viewAllPdfsBtn">All PDFs</button>
-          </div>
-          ${
-            recentPdfs.length === 0
-              ? `<div class="empty-state" style="padding: 24px 14px;">
-                  <p style="font-size: 0.86rem; color: var(--text-secondary);">No generated PDFs yet. Choose any of the four cards above to generate your first module PDF.</p>
-                </div>`
-              : `<div class="compact-list">
-                  ${recentPdfs
-                    .map(
-                      (p) => `
-                    <div class="compact-item">
-                      <div style="min-width: 0;">
-                        <div style="font-weight: 700; font-size: 0.87rem;">${esc(p.subjectName)} • ${esc(p.moduleName)}</div>
-                        <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 3px;">
-                          <span class="badge badge-purple">${esc(activityBadgeLabel(p.activity))}</span>
-                          <span style="font-size: 0.75rem; color: var(--text-secondary);">${esc(formatDisplayDate(p.generatedAt))}</span>
-                        </div>
-                      </div>
-                      <div style="display: flex; gap: 6px; flex-shrink: 0;">
-                        ${p.contentPayload ? `<button type="button" class="btn btn-secondary btn-sm" data-prev-pdf="${esc(p.id)}">Preview</button>` : ""}
-                        ${p.contentPayload ? `<button type="button" class="btn btn-soft-blue btn-sm" data-dl-pdf="${esc(p.id)}">Download</button>` : ""}
-                      </div>
-                    </div>`
-                    )
-                    .join("")}
-                </div>`
-          }
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h3 class="card-title">My Academic Resources</h3>
-              <p class="card-subtitle">Uploaded Question Banks, Syllabus files &amp; links.</p>
-            </div>
-            <button type="button" class="btn btn-soft-blue btn-sm" id="homeAddResourceBtn">+ Add Resource</button>
-          </div>
-          ${
-            materials.length === 0
-              ? `<div class="empty-state" style="padding: 24px 14px;">
-                  <p style="font-size: 0.86rem; color: var(--text-secondary);">Upload PDF, DOCX, PPTX, TXT files or paste an academic URL to build your reusable study library.</p>
-                </div>`
-              : `<div class="compact-list">
-                  ${materials
-                    .map(
-                      (m) => `
-                    <div class="compact-item">
-                      <div style="min-width: 0;">
-                        <div style="font-weight: 700; font-size: 0.86rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${esc(m.filename)}</div>
-                        <div style="display: flex; gap: 6px; align-items: center; margin-top: 3px;">
-                          <span class="badge badge-blue">${esc(docTypeBadgeLabel(m.docType))}</span>
-                          <span style="font-size: 0.74rem; color: var(--text-secondary);">${esc(m.subjectName || "General")}</span>
-                        </div>
-                      </div>
-                      <div style="display: flex; gap: 6px; flex-shrink: 0;">
-                        <button type="button" class="btn btn-secondary btn-sm" data-open-home-mat="${esc(m.id)}">Open</button>
-                        <button type="button" class="icon-btn delete" style="width: 30px; height: 30px;" data-del-home-mat="${esc(m.id)}" title="Delete">✕</button>
-                      </div>
-                    </div>`
-                    )
-                    .join("")}
-                </div>`
-          }
+          </button>
         </div>
       </section>
     `;
@@ -246,53 +142,10 @@ window.StudySpace.ViewsAcademic = (() => {
     root.querySelectorAll("[data-go-prep]").forEach((card) => {
       card.addEventListener("click", () => navigate(`prep/${card.dataset.goPrep}`));
     });
+    window.StudySpace.ShaderFlood?.initAll(root);
 
     document.getElementById("homeAnalyzeBtn")?.addEventListener("click", () => openAnalyzeMaterialsModal(ctx));
-    document.getElementById("homeAddResourceBtn")?.addEventListener("click", () => openAnalyzeMaterialsModal(ctx));
     document.getElementById("homeSubjectsBtn")?.addEventListener("click", () => navigate("subjects"));
-    document.getElementById("viewAllPdfsBtn")?.addEventListener("click", () => navigate("pdfs"));
-
-    root.querySelectorAll("[data-prev-pdf]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const rec = (state.generatedPdfs || []).find((x) => x.id === btn.dataset.prevPdf);
-        if (rec?.contentPayload) window.StudySpace.ViewsPrep.openPreviewModal(rec.contentPayload, ctx);
-      });
-    });
-
-    root.querySelectorAll("[data-dl-pdf]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const rec = (state.generatedPdfs || []).find((x) => x.id === btn.dataset.dlPdf);
-        if (rec?.contentPayload) {
-          generateAcademicPdf(rec.contentPayload);
-          showToast("Downloaded A4 PDF!");
-        }
-      });
-    });
-
-    root.querySelectorAll("[data-open-home-mat]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const m = (state.materials || []).find((x) => x.id === btn.dataset.openHomeMat);
-        if (!m) return;
-        if (m.sourceUrl && !m.localStored && !m.storagePath) {
-          window.open(m.sourceUrl, "_blank", "noopener,noreferrer");
-          return;
-        }
-        const ok = await openMaterialFile(m);
-        if (!ok) showToast("File preview not available locally; re-upload if needed.", "warning");
-      });
-    });
-
-    root.querySelectorAll("[data-del-home-mat]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const m = (state.materials || []).find((x) => x.id === btn.dataset.delHomeMat);
-        if (!m) return;
-        await removeMaterialFile(m);
-        await mutateState((s) => {
-          s.materials = (s.materials || []).filter((x) => x.id !== m.id);
-        });
-        showToast("Resource removed.", "warning");
-      });
-    });
   }
 
   /* ============================================================================
@@ -316,8 +169,7 @@ window.StudySpace.ViewsAcademic = (() => {
     openModal(`
       <div class="modal-header">
         <div>
-          <h3>Academic Material Upload &amp; AI Analysis</h3>
-          <p style="font-size: 0.82rem; color: var(--text-secondary);">Provide Syllabus, Question Bank, or Notes via file upload, URL, or saved resources.</p>
+          <h3>Upload &amp; Analyze Materials</h3>
         </div>
         <button type="button" class="icon-btn" id="amClose">✕</button>
       </div>
@@ -344,7 +196,6 @@ window.StudySpace.ViewsAcademic = (() => {
           <label for="amMultiFiles">Select File(s) — PDF, DOCX, DOC, PPTX, PPT, TXT</label>
           <div class="upload-dropzone" style="padding: 18px;">
             <input type="file" id="amMultiFiles" accept=".pdf,.docx,.doc,.pptx,.ppt,.txt" multiple class="input-control" />
-            <p style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 8px;">Select one or multiple files together (e.g., Syllabus PDF + QB PDF) for unified module extraction.</p>
           </div>
         </div>
         <div style="display: flex; gap: 10px; justify-content: flex-end;">
@@ -466,6 +317,7 @@ window.StudySpace.ViewsAcademic = (() => {
           const parsed = await extractDocumentContent(file);
           const matId = uid("mat");
           const matMeta = await storeMaterialFile(
+            ctx.profile.uid,
             {
               id: matId,
               filename: file.name,
@@ -542,6 +394,7 @@ window.StudySpace.ViewsAcademic = (() => {
         }
 
         const matMeta = await storeMaterialFile(
+          ctx.profile.uid,
           {
             id: uid("mat"),
             filename,
@@ -584,7 +437,7 @@ window.StudySpace.ViewsAcademic = (() => {
           let text = mat.extractedText || "";
           let pageImages = [];
           if (!text) {
-            const blob = await getMaterialFileBlob(mat.id);
+            const blob = await getMaterialFileBlob(mat);
             if (blob) {
               const file = new File([blob], mat.filename, { type: blob.type || "application/pdf" });
               const parsed = await extractDocumentContent(file);
@@ -874,17 +727,15 @@ window.StudySpace.ViewsAcademic = (() => {
       <section class="page-header">
         <div class="page-title-group">
           <h2>My Subjects</h2>
-          <p>Select a subject to inspect module boundaries, track topic progress, or launch exam preparation workflows.</p>
         </div>
-        <button type="button" class="btn btn-primary" id="subjAnalyzeBtn">+ Upload &amp; Analyze Materials</button>
+        <button type="button" class="btn btn-primary" id="subjAnalyzeBtn">+ Upload Materials</button>
       </section>
 
       ${
         subjects.length === 0
-          ? `<div class="card empty-state" style="padding: 36px;">
-              <h4>No Subjects Added Yet</h4>
-              <p style="margin-bottom: 16px;">Upload your Syllabus PDF, Question Bank, or Notes to automatically structure your subjects &amp; modules.</p>
-              <button type="button" class="btn btn-primary" id="emptySubjBtn">Upload &amp; Analyze Materials</button>
+          ? `<div class="card empty-state" style="padding: 32px;">
+              <h4 style="margin-bottom: 14px;">No Subjects Yet</h4>
+              <button type="button" class="btn btn-primary" id="emptySubjBtn">Upload Materials</button>
             </div>`
           : `<div class="cards-grid">
               ${subjects
@@ -1276,10 +1127,9 @@ window.StudySpace.ViewsAcademic = (() => {
     root.innerHTML = `
       <section class="page-header">
         <div class="page-title-group">
-          <h2>My PDFs &amp; Academic Resources</h2>
-          <p>Access generated module preparation PDFs and manage uploaded Syllabus, Question Bank &amp; Notes files.</p>
+          <h2>My PDFs</h2>
         </div>
-        <button type="button" class="btn btn-primary" id="openUploadPdfModalBtn">+ Upload &amp; Analyze Materials</button>
+        <button type="button" class="btn btn-primary" id="openUploadPdfModalBtn">+ Upload Materials</button>
       </section>
 
       <section class="card" style="margin-bottom: 20px;">
@@ -1288,7 +1138,7 @@ window.StudySpace.ViewsAcademic = (() => {
         </div>
         ${
           generatedPdfs.length === 0
-            ? `<div class="empty-state" style="padding: 24px;"><p>No generated PDFs yet. Open Q&amp;A, Topics, Revision, or Important Questions from Home to create module PDFs.</p></div>`
+            ? `<div class="empty-state" style="padding: 20px;"><p>No generated PDFs yet.</p></div>`
             : `<div class="compact-list">
                 ${generatedPdfs
                   .map(

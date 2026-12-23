@@ -196,6 +196,23 @@ window.StudySpace.PdfGenerator = (() => {
         )
         .join("");
     } else if (act === "revision") {
+      const formatConcept = (c) => {
+        if (!c) return "";
+        if (typeof c === "string") return c;
+        return c.title ? `${c.title}${c.detail ? ` — ${c.detail}` : ""}` : JSON.stringify(c);
+      };
+      const diffTablesHtml = (docData.importantDifferences || [])
+        .map((diff) => {
+          if (diff && Array.isArray(diff.rows)) {
+            return `<div class="preview-table-wrap"><table class="preview-table"><thead><tr><th>Aspect</th><th>${esc(diff.colA || "Concept A")}</th><th>${esc(diff.colB || "Concept B")}</th></tr></thead><tbody>
+              ${diff.rows.map((r) => `<tr><td><strong>${esc(r[0])}</strong></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join("")}
+            </tbody></table></div>`;
+          }
+          return null;
+        })
+        .filter(Boolean);
+      const flatDiffRows = (docData.importantDifferences || []).filter((r) => r && !Array.isArray(r.rows));
+
       body = `
         <div class="preview-block">
           <h4 class="preview-sec-title">1. Main Topics</h4>
@@ -203,7 +220,7 @@ window.StudySpace.PdfGenerator = (() => {
         </div>
         <div class="preview-block">
           <h4 class="preview-sec-title">2. Important Concepts</h4>
-          <ul class="preview-ul">${(docData.importantConcepts || []).map((c) => `<li>${esc(c)}</li>`).join("")}</ul>
+          <ul class="preview-ul">${(docData.importantConcepts || []).map((c) => `<li>${esc(formatConcept(c))}</li>`).join("")}</ul>
         </div>
         <div class="preview-block">
           <h4 class="preview-sec-title">3. Key Definitions</h4>
@@ -220,11 +237,16 @@ window.StudySpace.PdfGenerator = (() => {
           ${(docData.diagrams || []).map((d) => renderDiagramBoxHtml(d, esc)).join("")}
         </div>
         ${
-          (docData.importantDifferences || []).length
+          diffTablesHtml.length || flatDiffRows.length
             ? `<div class="preview-block"><h4 class="preview-sec-title">7. Important Differences</h4>
-              <div class="preview-table-wrap"><table class="preview-table"><thead><tr><th>Aspect</th><th>Concept A</th><th>Concept B</th></tr></thead><tbody>
-                ${docData.importantDifferences.map((row) => `<tr><td><strong>${esc(row.aspect)}</strong></td><td>${esc(row.itemA)}</td><td>${esc(row.itemB)}</td></tr>`).join("")}
-              </tbody></table></div></div>`
+              ${diffTablesHtml.join("")}
+              ${
+                flatDiffRows.length
+                  ? `<div class="preview-table-wrap"><table class="preview-table"><thead><tr><th>Aspect</th><th>Concept A</th><th>Concept B</th></tr></thead><tbody>
+                      ${flatDiffRows.map((row) => `<tr><td><strong>${esc(row.aspect)}</strong></td><td>${esc(row.itemA)}</td><td>${esc(row.itemB)}</td></tr>`).join("")}
+                    </tbody></table></div>`
+                  : ""
+              }</div>`
             : ""
         }
         <div class="preview-block">
@@ -468,7 +490,10 @@ window.StudySpace.PdfGenerator = (() => {
       y += 2;
 
       writeWrapped("2. Important Concepts", 11.5, [37, 99, 235], 0, true);
-      (docData.importantConcepts || []).forEach((c) => writeWrapped(`* ${c}`, 9.5, [51, 65, 85], 3));
+      (docData.importantConcepts || []).forEach((c) => {
+        const line = typeof c === "string" ? c : (c?.title ? `${c.title}${c.detail ? ` - ${c.detail}` : ""}` : "");
+        if (line) writeWrapped(`* ${line}`, 9.5, [51, 65, 85], 3);
+      });
       y += 2;
 
       if ((docData.definitions || []).length) {
@@ -490,10 +515,17 @@ window.StudySpace.PdfGenerator = (() => {
 
       if ((docData.importantDifferences || []).length) {
         writeWrapped("7. Important Differences", 11.5, [37, 99, 235], 0, true);
-        drawSimpleTable(
-          ["Aspect", "Concept A", "Concept B"],
-          docData.importantDifferences.map((r) => [r.aspect, r.itemA, r.itemB])
-        );
+        const structuredDiffs = docData.importantDifferences.filter((d) => d && Array.isArray(d.rows));
+        const flatDiffs = docData.importantDifferences.filter((d) => d && !Array.isArray(d.rows));
+        structuredDiffs.forEach((diff) => {
+          drawSimpleTable(["Aspect", diff.colA || "Concept A", diff.colB || "Concept B"], diff.rows);
+        });
+        if (flatDiffs.length) {
+          drawSimpleTable(
+            ["Aspect", "Concept A", "Concept B"],
+            flatDiffs.map((r) => [r.aspect, r.itemA, r.itemB])
+          );
+        }
       }
 
       writeWrapped("8. Frequently Tested & 9. Short-Answer Revision Points", 11.5, [37, 99, 235], 0, true);

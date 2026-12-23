@@ -304,11 +304,35 @@ window.StudySpace.Data = (() => {
       await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "users", userId, "workspace", "academic"), normalized);
       return normalized;
     }
-    localStorage.setItem(stateStorageKey(userId), JSON.stringify(normalized));
+    try {
+      localStorage.setItem(stateStorageKey(userId), JSON.stringify(normalized));
+    } catch {
+      // Trim older PDF preview payloads cleanly if LocalStorage approaches quota
+      if (normalized.generatedPdfs.length > 5) {
+        normalized.generatedPdfs = normalized.generatedPdfs.map((p, idx) =>
+          idx < 5 ? p : { ...p, contentPayload: null }
+        );
+      }
+      normalized.materials = normalized.materials.map((m, idx) =>
+        idx < 6 ? m : { ...m, extractedText: (m.extractedText || "").slice(0, 2000) }
+      );
+      localStorage.setItem(stateStorageKey(userId), JSON.stringify(normalized));
+    }
     return normalized;
   }
 
-  async function storeMaterialFile(userId, materialMeta, fileObj) {
+  async function storeMaterialFile(userIdOrMeta, materialMetaOrFile, maybeFile) {
+    let userId = userIdOrMeta;
+    let materialMeta = materialMetaOrFile;
+    let fileObj = maybeFile;
+
+    // Defensive 2-arg support: storeMaterialFile(materialMeta, fileObj)
+    if (typeof userIdOrMeta === "object" && userIdOrMeta !== null) {
+      materialMeta = userIdOrMeta;
+      fileObj = materialMetaOrFile;
+      userId = getLocalSession()?.uid || "local";
+    }
+
     const fb = await ensureFirebase();
     const id = materialMeta.id || uid("mat");
 
@@ -320,24 +344,34 @@ window.StudySpace.Data = (() => {
         ...materialMeta,
         id,
         downloadUrl,
-        storagePath: `users/${userId}/materials/${id}_${fileObj.name}`
+        storagePath: `users/${userId}/materials/${id}_${fileObj.name}`,
+        localStored: false
       };
     }
 
     if (fileObj) {
       await saveLocalPdfBlob(id, fileObj);
     }
-    return { ...materialMeta, id, downloadUrl: "", storagePath: "" };
+    return {
+      ...materialMeta,
+      id,
+      downloadUrl: "",
+      storagePath: "",
+      localStored: Boolean(fileObj)
+    };
   }
 
-  async function getMaterialFileBlob(material) {
-    if (!material) return null;
-    if (material.downloadUrl) {
-      const resp = await fetch(material.downloadUrl);
+  async function getMaterialFileBlob(materialOrId) {
+    if (!materialOrId) return null;
+    const isString = typeof materialOrId === "string";
+    const id = isString ? materialOrId : materialOrId.id;
+    if (!isString && materialOrId.downloadUrl) {
+      const resp = await fetch(materialOrId.downloadUrl);
       if (!resp.ok) throw new Error("Could not download PDF from cloud storage.");
       return await resp.blob();
     }
-    const rec = await getLocalPdfBlob(material.id);
+    if (!id) return null;
+    const rec = await getLocalPdfBlob(id);
     return rec && rec.blob ? rec.blob : null;
   }
 

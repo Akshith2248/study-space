@@ -114,27 +114,25 @@ window.StudySpace.ViewsPrep = (() => {
       <section class="sv-workflow-bar">
         <div>
           <h2 style="font-size: 1.35rem; font-weight: 800; color: var(--text-primary);">${esc(meta.title)}</h2>
-          <p style="font-size: 0.88rem; color: var(--text-secondary);">${esc(meta.subtitle)}</p>
         </div>
         <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-          <button type="button" class="btn btn-soft-blue" id="prepUploadMaterialBtn">+ Upload / Analyze Academic Resources</button>
-          <button type="button" class="btn btn-secondary" id="prepSwitchHomeBtn">All 4 Study Modes</button>
+          <button type="button" class="btn btn-soft-blue" id="prepUploadMaterialBtn">+ Upload Materials</button>
+          <button type="button" class="btn btn-secondary" id="prepSwitchHomeBtn">Home</button>
         </div>
       </section>
 
       <div class="sv-steps-pills">
-        <span class="sv-step-pill ${stepDone1 ? "done" : "active"}">1. Select Subject</span>
-        <span class="sv-step-pill ${stepDone2 ? "done" : stepDone1 ? "active" : ""}">2. Select 1 Module</span>
-        <span class="sv-step-pill ${stepDone4 ? "done" : stepDone2 ? "active" : ""}">3. Configure &amp; Generate</span>
-        <span class="sv-step-pill ${stepDone4 ? "active" : ""}">4. Preview &amp; Download PDF</span>
+        <span class="sv-step-pill ${stepDone1 ? "done" : "active"}">1. Subject</span>
+        <span class="sv-step-pill ${stepDone2 ? "done" : stepDone1 ? "active" : ""}">2. Module</span>
+        <span class="sv-step-pill ${stepDone4 ? "done" : stepDone2 ? "active" : ""}">3. Settings</span>
+        <span class="sv-step-pill ${stepDone4 ? "active" : ""}">4. Preview &amp; PDF</span>
       </div>
 
       ${
         subjects.length === 0
-          ? `<div class="card empty-state" style="padding: 36px;">
-              <h4>No Analyzed Subjects Yet</h4>
-              <p style="margin-bottom: 16px;">Upload your Syllabus PDF, Question Bank (PDF/DOCX/PPTX/TXT), or paste an academic URL to extract subjects, modules, topics, and questions first.</p>
-              <button type="button" class="btn btn-primary" id="emptyPrepAnalyzeBtn">Upload &amp; Analyze Study Material</button>
+          ? `<div class="card empty-state" style="padding: 32px;">
+              <h4 style="margin-bottom: 14px;">No Subjects Yet</h4>
+              <button type="button" class="btn btn-primary" id="emptyPrepAnalyzeBtn">Upload Study Material</button>
             </div>`
           : `
             <!-- STEP 1: SUBJECT SELECTION -->
@@ -166,14 +164,13 @@ window.StudySpace.ViewsPrep = (() => {
                 ? `<section class="card" style="margin-bottom: 18px;">
                     <div class="card-header">
                       <div>
-                        <h3 class="card-title">Step 2: Select Exactly One Module</h3>
-                        <p class="card-subtitle">Module isolation enabled — content and PDFs are generated strictly for one module at a time.</p>
+                        <h3 class="card-title">Step 2: Select Module</h3>
                       </div>
                       <span class="badge badge-blue">${modules.length} Module(s)</span>
                     </div>
                     ${
                       modules.length === 0
-                        ? `<p style="font-size: 0.88rem; color: var(--text-secondary);">No modules detected for ${esc(selectedSubject.name)}. Click "Upload / Analyze Academic Resources" above or add modules in My Subjects.</p>`
+                        ? `<p style="font-size: 0.88rem; color: var(--text-secondary);">No modules found for ${esc(selectedSubject.name)}.</p>`
                         : `<div class="sv-select-grid">
                             ${modules
                               .map((m) => {
@@ -295,9 +292,9 @@ window.StudySpace.ViewsPrep = (() => {
         <section class="card" style="margin-bottom: 18px;">
           <div class="card-header">
             <div>
-              <h3 class="card-title">Step 3: Question &amp; Answers Settings (${esc(mod.name)})</h3>
-              <p class="card-subtitle">${modQuestions.length} extracted QB questions found in this module. Answers follow 2M / 5M / 10M marks depth.</p>
+              <h3 class="card-title">Step 3: Settings (${esc(mod.name)})</h3>
             </div>
+            <span class="badge badge-blue">${modQuestions.length} Questions</span>
           </div>
           <div class="form-grid">
             <div class="form-group">
@@ -329,9 +326,9 @@ window.StudySpace.ViewsPrep = (() => {
         <section class="card" style="margin-bottom: 18px;">
           <div class="card-header">
             <div>
-              <h3 class="card-title">Step 3: Select Topic &amp; Explanation Depth (${esc(mod.name)})</h3>
-              <p class="card-subtitle">${topics.length} detected topics in this module. Generate an individual topic PDF or complete module topics PDF.</p>
+              <h3 class="card-title">Step 3: Select Topic &amp; Depth (${esc(mod.name)})</h3>
             </div>
+            <span class="badge badge-purple">${topics.length} Topics</span>
           </div>
           <div class="form-grid">
             <div class="form-group">
@@ -365,7 +362,6 @@ window.StudySpace.ViewsPrep = (() => {
           <div class="card-header">
             <div>
               <h3 class="card-title">Step 3: Revision Depth (${esc(mod.name)})</h3>
-              <p class="card-subtitle">Generates main topics, definitions, formulas, algorithms, diagrams, differences &amp; short exam summary.</p>
             </div>
           </div>
           <div class="form-group" style="max-width: 420px;">
@@ -390,9 +386,8 @@ window.StudySpace.ViewsPrep = (() => {
         <div class="card-header">
           <div>
             <h3 class="card-title">Step 3: Important Questions (${esc(mod.name)})</h3>
-            <p class="card-subtitle">Analyzes QB coverage, syllabus importance, and past papers to select unique Part A &amp; Part B questions. Part C is strictly excluded.</p>
           </div>
-          <span class="badge badge-green">Part A &amp; B Only (${partABCount} candidates)</span>
+          <span class="badge badge-green">Part A &amp; B Only (${partABCount})</span>
         </div>
         <button type="button" class="btn btn-primary" id="generatePrepBtn" ${workflowState.loading ? "disabled" : ""}>
           ${workflowState.loading ? "Filtering & Answering Important Questions..." : "Generate Important Questions & Preview PDF"}
@@ -471,10 +466,9 @@ window.StudySpace.ViewsPrep = (() => {
       <section class="card">
         <div class="card-header" style="margin-bottom: 14px;">
           <div>
-            <h3 class="card-title">Step 4: Quality Verification, Preview &amp; PDF Download</h3>
-            <p class="card-subtitle">Inspect content completeness, marks allocation, and formatting before downloading your A4 PDF.</p>
+            <h3 class="card-title">Step 4: Preview &amp; PDF Download</h3>
           </div>
-          <button type="button" class="btn btn-primary" id="downloadGeneratedPdfBtn">Download Professional A4 PDF</button>
+          <button type="button" class="btn btn-primary" id="downloadGeneratedPdfBtn">Download A4 PDF</button>
         </div>
 
         <div class="sv-quality-bar">

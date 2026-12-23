@@ -1924,3 +1924,506 @@ button {
     padding: 20px;
   }
 }
+
+
+/* ==========================================================================
+   Planes — Shader Flood Minimal Swiss-Grid Surface & Auth Aesthetic
+   ========================================================================== */
+
+.sv-app-shell {
+  background-color: #ffffff;
+}
+
+.sv-topbar {
+  background-color: rgba(255, 255, 255, 0.94);
+  border-bottom: 1px solid #ececec;
+  box-shadow: none;
+}
+
+.sv-nav-link {
+  color: #71717a;
+  font-weight: 500;
+}
+
+.sv-nav-link:hover {
+  background-color: #f7f7f8;
+  color: #171717;
+}
+
+.sv-nav-link.active {
+  background-color: #171717;
+  color: #ffffff;
+}
+
+.sv-hero {
+  background-color: #fcfcfc;
+  border: 1px solid #ececec;
+  border-radius: 20px;
+  box-shadow: none;
+}
+
+.sv-hero-greeting {
+  background-color: #ffffff;
+  border: 1px solid #e7e7ea;
+  color: #52525b;
+  font-weight: 600;
+}
+
+.sv-hero h1 {
+  color: #171717;
+  letter-spacing: -0.03em;
+}
+
+.sv-hero p {
+  color: #71717a;
+}
+
+.card,
+.stat-card {
+  background-color: #fcfcfc;
+  border: 1px solid #ececec;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
+}
+
+/* Interactive Liquid Shader Flood Card */
+.sf-card {
+  position: relative;
+  overflow: hidden;
+  background-color: #fcfcfc;
+  border: 1px solid #ececec;
+  border-radius: 18px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
+  --sf-x: 50%;
+  --sf-y: 50%;
+  --sf-r: 0%;
+  transition: border-color 0.22s ease, transform 0.22s ease;
+}
+
+.sv-prep-card.sf-card {
+  padding: 0;
+  display: block;
+  min-height: 220px;
+}
+
+.sv-prep-card.sf-card:hover {
+  transform: translateY(-2px);
+  border-color: #d4d4d8;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.06);
+}
+
+.sf-layer-base,
+.sf-layer-inverted {
+  position: relative;
+  z-index: 1;
+  padding: 24px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 28px;
+  text-align: left;
+}
+
+.sf-flood-wrap {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  clip-path: circle(var(--sf-r) at var(--sf-x) var(--sf-y));
+  -webkit-clip-path: circle(var(--sf-r) at var(--sf-x) var(--sf-y));
+  will-change: clip-path;
+}
+
+.sf-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.sf-layer-inverted {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+}
+
+/* Crisp Top-Left Rounded-Square Icon Chip (stays clean white over flood) */
+.planes-icon-chip {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background-color: #ffffff;
+  border: 1px solid #ececec;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  flex-shrink: 0;
+}
+
+.planes-icon-chip.sky { color: #3489c6; }
+.planes-icon-chip.violet { color: #7c3aed; }
+.planes-icon-chip.teal { color: #0d9488; }
+.planes-icon-chip.crimson { color: #dc2626; }
+
+.sf-layer-inverted .planes-icon-chip {
+  border-color: rgba(255, 255, 255, 0.75);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
+}
+
+.planes-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.planes-card-tag {
+  font-size: 0.71rem;
+  font-weight: 600;
+  color: #71717a;
+  background-color: #ffffff;
+  border: 1px solid #ececec;
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+
+.sf-layer-inverted .planes-card-tag {
+  background-color: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+}
+
+.planes-card-title {
+  font-size: 1.08rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #171717;
+  margin-bottom: 5px;
+}
+
+.planes-card-sub {
+  font-size: 0.87rem;
+  font-weight: 500;
+  color: #52525b;
+  margin-bottom: 4px;
+  line-height: 1.45;
+}
+
+.planes-card-desc {
+  font-size: 0.81rem;
+  color: #71717a;
+  line-height: 1.5;
+}
+
+.sf-layer-inverted .planes-card-title,
+.sf-layer-inverted h1 {
+  color: #ffffff;
+}
+
+.sf-layer-inverted .planes-card-sub,
+.sf-layer-inverted .planes-card-desc,
+.sf-layer-inverted p {
+  color: rgba(255, 255, 255, 0.88);
+}
+
+/* Minimal Hairline Login Page (Option 1) */
+.planes-auth-page {
+  background: #ffffff;
+}
+
+.planes-auth-card {
+  background-color: #fcfcfc;
+  border: 1px solid #ececec;
+  border-radius: 22px;
+  padding: 22px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.03);
+}
+
+.planes-login-hero {
+  border-radius: 15px;
+  margin-bottom: 18px;
+  min-height: 118px;
+  cursor: default;
+}
+
+.planes-login-hero .sf-layer-base,
+.planes-login-hero .sf-layer-inverted {
+  padding: 18px;
+  gap: 14px;
+}
+
+.planes-login-copy h1 {
+  font-size: 1.18rem;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: #171717;
+  margin-bottom: 3px;
+}
+
+.planes-login-copy p {
+  font-size: 0.82rem;
+  color: #71717a;
+  line-height: 1.45;
+}
+
+.sf-layer-inverted .planes-login-copy h1 {
+  color: #ffffff;
+}
+
+.sf-layer-inverted .planes-login-copy p {
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.planes-auth-tabs {
+  background-color: #f4f4f5;
+  border-color: #e4e4e7;
+}
+
+.planes-auth-tabs .auth-tab.active {
+  color: #171717;
+}
+
+.planes-input {
+  background-color: #ffffff;
+  border: 1px solid #e4e4e7;
+}
+
+.planes-input:focus {
+  border-color: #171717;
+  box-shadow: 0 0 0 3px rgba(23, 23, 23, 0.06);
+}
+
+.planes-btn-dark {
+  background-color: #171717;
+  color: #ffffff;
+  padding: 11px 16px;
+  border-radius: 11px;
+  font-weight: 600;
+  justify-content: center;
+  transition: background-color 0.16s ease, transform 0.16s ease;
+}
+
+.planes-btn-dark:hover {
+  background-color: #27272a;
+}
+
+
+/* ==========================================================================
+   Warm Skin-Beige Papery Background + Crisp Editorial Paper Frame
+   ========================================================================== */
+
+body,
+.sv-app-shell,
+.planes-auth-page {
+  background-color: #faf4ec;
+  background-image:
+    radial-gradient(circle at 18% 8%, rgba(242, 214, 190, 0.38), transparent 48%),
+    radial-gradient(circle at 86% 88%, rgba(236, 200, 174, 0.34), transparent 46%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.045'/%3E%3C/svg%3E");
+  color: #1a1613;
+}
+
+.sv-topbar {
+  background-color: rgba(250, 244, 236, 0.9);
+  border-bottom: 1px solid #e7ddd0;
+  backdrop-filter: blur(8px);
+}
+
+.sv-brand-name,
+.sv-user-meta strong {
+  color: #1a1613;
+}
+
+.sv-brand-sub,
+.sv-user-meta small {
+  color: #72685f;
+}
+
+.brand-logo {
+  background: #fffdf9;
+  color: #a67b52;
+  border-color: #e4d8c8;
+}
+
+.sv-user-chip {
+  background-color: #fffdf9;
+  border-color: #e7ddd0;
+}
+
+.sv-user-avatar {
+  background: #f4e6d6;
+  color: #7c4a21;
+  border-color: #e2ccb5;
+}
+
+.sv-nav-link {
+  color: #6b6158;
+}
+
+.sv-nav-link:hover {
+  background-color: #efe5d8;
+  color: #1a1613;
+}
+
+.sv-nav-link.active {
+  background-color: #ead6be;
+  color: #1a1613;
+}
+
+.sv-mobile-toggle {
+  background-color: #fffdf9;
+  border-color: #e7ddd0;
+  color: #1a1613;
+}
+
+.sv-hero.planes-hero-dark {
+  background-color: #fffdf9;
+  border: 1px solid #e7ddd0;
+  padding: 22px 26px;
+  box-shadow: 0 4px 18px rgba(104, 74, 48, 0.04);
+}
+
+.sv-hero.planes-hero-dark .sv-hero-greeting {
+  background-color: #f6ece0;
+  border-color: #e4d2be;
+  color: #7c4a21;
+}
+
+.sv-hero.planes-hero-dark h1 {
+  color: #1a1613;
+  margin-bottom: 0;
+}
+
+.planes-btn-beige,
+.planes-btn-ghost,
+.planes-btn-dark,
+.btn-primary,
+.btn-soft-blue,
+.btn-soft-purple,
+.btn-blue,
+.btn-secondary {
+  background-color: #ead6be;
+  color: #1a1613;
+  border: 1px solid #d6b894;
+  font-weight: 600;
+  border-radius: 11px;
+}
+
+.planes-btn-beige:hover,
+.planes-btn-ghost:hover,
+.planes-btn-dark:hover,
+.btn-primary:hover,
+.btn-soft-blue:hover,
+.btn-soft-purple:hover,
+.btn-blue:hover,
+.btn-secondary:hover {
+  background-color: #dfc3a3;
+  color: #1a1613;
+  border-color: #c8a47c;
+}
+
+.planes-btn-beige,
+.planes-btn-ghost {
+  padding: 10px 16px;
+}
+
+/* Crisp White Paper Showcase Frame on Skin-Beige Paper Background */
+.planes-stage {
+  background-color: #fffefb;
+  border-radius: 26px;
+  padding: 22px;
+  margin-bottom: 24px;
+  border: 1px solid #e7ddd0;
+  box-shadow: 0 14px 36px rgba(105, 76, 52, 0.08);
+}
+
+.sv-prep-card.sf-card {
+  min-height: 172px;
+  background-color: #fcfaf7;
+  border: 1px solid #ece3d8;
+}
+
+.sv-prep-card.sf-card .sf-layer-base,
+.sv-prep-card.sf-card .sf-layer-inverted {
+  gap: 34px;
+  padding: 22px;
+}
+
+.planes-card-title {
+  font-size: 1.12rem;
+  font-weight: 700;
+  color: #1a1613;
+  margin-bottom: 0;
+}
+
+.planes-icon-chip {
+  border-color: #e7ddd0;
+}
+
+.planes-icon-chip.beige {
+  color: #a67b52;
+}
+
+/* Keep all subpage cards & headers crisp editorial ink on paper */
+#pageContent > .page-header .page-title-group h2,
+#pageContent > .breadcrumb span,
+#pageContent > .breadcrumb button {
+  color: #1a1613;
+}
+
+#pageContent > .page-header .page-title-group p {
+  color: #6b6158;
+}
+
+.sv-home-lower .card,
+#pageContent > .card,
+#pageContent > .cards-grid .card,
+#pageContent > .grid-equal-2 .card,
+#pageContent > .sv-workflow-bar {
+  background-color: #fffefb;
+  border-color: #e7ddd0;
+  box-shadow: 0 4px 18px rgba(104, 74, 48, 0.04);
+}
+
+#pageContent > .sv-steps-pills .sv-step-pill {
+  background-color: #fffdf9;
+  border-color: #e7ddd0;
+  color: #6b6158;
+}
+
+#pageContent > .sv-steps-pills .sv-step-pill.active {
+  background-color: #ead6be;
+  border-color: #d6b894;
+  color: #1a1613;
+}
+
+#pageContent > .sv-steps-pills .sv-step-pill.done {
+  background-color: #ecfdf5;
+  border-color: #bbf7d0;
+  color: #16a34a;
+}
+
+.planes-auth-card {
+  background-color: #fffefb;
+  border: 1px solid #e7ddd0;
+  box-shadow: 0 18px 46px rgba(105, 76, 52, 0.1);
+}
+
+.planes-login-hero {
+  min-height: 104px;
+  background-color: #fcfaf7;
+  border-color: #ece3d8;
+}
+
+@media (max-width: 820px) {
+  .sv-topnav {
+    background-color: #faf4ec;
+    border-bottom-color: #e7ddd0;
+  }
+  .planes-stage {
+    padding: 16px;
+    border-radius: 20px;
+  }
+}

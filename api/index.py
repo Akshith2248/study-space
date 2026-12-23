@@ -46,7 +46,7 @@ def call_gemini(prompt_text, images_b64=None):
     if not api_key:
         return None
     model = os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen").strip()
-    url = "https://generativelanguage.googleapis.com/v1/interactions"
+    url = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
     if images_b64:
         parts = [{"type": "text", "text": prompt_text}]
@@ -852,14 +852,14 @@ Sources:
         if raw_llm:
             parsed = parse_json_from_llm(raw_llm)
             if parsed and isinstance(parsed.get("modules"), list):
+                parsed["extractionSource"] = provider
                 for m in parsed["modules"]:
                     m["topics"] = (m.get("topics") or [])[:20]
                     m["topicCount"] = len(m["topics"])
                     m["questionCount"] = sum(
                         1 for q in (parsed.get("questions") or [])
-                        if q.get("moduleNumber") == m.get("moduleNumber")
+                        if str(q.get("moduleNumber") or "") == str(m.get("moduleNumber") or "")
                     )
-                parsed["extractionSource"] = provider
                 return 200, parsed
     except Exception:
         pass

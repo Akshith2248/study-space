@@ -233,8 +233,7 @@ window.StudySpace.ViewsPlanner = (() => {
     root.innerHTML = `
       <section class="page-header">
         <div class="page-title-group">
-          <h2>Student Profile &amp; Account Settings</h2>
-          <p>Update your academic profile, manage your notes &amp; workspace data, or sign out.</p>
+          <h2>Profile</h2>
         </div>
         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
           <button type="button" class="btn btn-secondary btn-sm" id="profOpenNotesBtn">Topic Notes &amp; Reminders</button>
