@@ -46,7 +46,9 @@ window.StudySpace.ViewsPrep = (() => {
     failedMessages: {},
     batchProgress: null,
     batchError: "",
+    streamPreview: "",
     stopRequested: false,
+    abortController: null,
     topicChoice: "ALL",
     topicDepth: "Medium",
     revisionDepth: "Standard Revision",
@@ -65,7 +67,9 @@ window.StudySpace.ViewsPrep = (() => {
       workflowState.failedMessages = {};
       workflowState.batchProgress = null;
       workflowState.batchError = "";
+      workflowState.streamPreview = "";
       workflowState.stopRequested = false;
+      workflowState.abortController = null;
       workflowState.topicChoice = "ALL";
       workflowState.generatedDoc = null;
       workflowState.loading = false;
@@ -403,13 +407,14 @@ window.StudySpace.ViewsPrep = (() => {
             bp
               ? `<div class="sv-progress-wrap">
                   <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 0.82rem; font-weight: 700; margin-bottom: 6px;">
-                    <span>${esc(bp.currentLabel || "Generating answers...")}</span>
+                    <span id="qaBatchLabel">${esc(bp.currentLabel || "Generating answers...")}</span>
                     <div style="display: flex; align-items: center; gap: 8px;">
-                      <span>${bp.done} / ${bp.total} (${bpPct}%)</span>
+                      <span id="qaBatchCounts">${bp.done} / ${bp.total} (${bpPct}%)</span>
                       <button type="button" class="btn btn-danger btn-sm" id="qaStopBatchBtn" style="padding: 3px 10px; font-size: 0.74rem;">Stop</button>
                     </div>
                   </div>
-                  <div class="progress-bar-track"><div class="progress-bar-fill purple" style="width: ${bpPct}%;"></div></div>
+                  <div class="progress-bar-track"><div class="progress-bar-fill purple" id="qaBatchFill" style="width: ${bpPct}%;"></div></div>
+                  <div id="qaStreamPreviewLine" style="margin-top: 6px; font-size: 0.76rem; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; ${workflowState.streamPreview ? "" : "display:none;"}">${esc(workflowState.streamPreview || "")}</div>
                 </div>`
               : ""
           }
@@ -661,10 +666,12 @@ window.StudySpace.ViewsPrep = (() => {
     }
     if (!eligible.length) return;
 
-    // 3. Unless explicitly regenerating 1 question, skip already-generated questions
-    const toProcess = forceRegenerate ? eligible : eligible.filter((q) => !q.answerResult);
-    if (!toProcess.length) {
-      showToast("Selected questions are already generated. Click 'Regenerate' on an item to re-run it.", "info");
+    // 3. Unless explicitly regenerating 1 question, skip already-generated questions (and avoid duplicate concurrent requests)
+    const eligibleToProcess = (forceRegenerate ? eligible : eligible.filter((q) => !q.answerResult)).filter(
+      (q) => !workflowState.generatingQIds.has(q.id)
+    );
+    if (!eligibleToProcess.length) {
+      showToast("Selected questions are already generated or currently running. Click 'Regenerate' on an item to re-run it.", "info");
       return;
     }
 
@@ -675,12 +682,12 @@ window.StudySpace.ViewsPrep = (() => {
     // Ensure canonical target runs before any duplicate question referencing it
     const orderedQueue = [];
     const queuedIds = new Set();
-    for (const q of toProcess) {
+    for (const q of eligibleToProcess) {
       if (q.duplicateOf) {
         const canonical = modAllQuestions.find(
           (mq) => String(mq.originalNumber || "").toLowerCase() === String(q.duplicateOf).toLowerCase()
         );
-        if (canonical && !canonical.answerResult && !canonical.needsReview && !queuedIds.has(canonical.id)) {
+        if (canonical && !canonical.answerResult && !canonical.needsReview && !queuedIds.has(canonical.id) && !workflowState.generatingQIds.has(canonical.id)) {
           queuedIds.add(canonical.id);
           orderedQueue.push(canonical);
         }
@@ -691,21 +698,38 @@ window.StudySpace.ViewsPrep = (() => {
       }
     }
 
+    const abortController = typeof AbortController !== "undefined" ? new AbortController() : null;
     workflowState.loading = true;
     workflowState.batchError = "";
+    workflowState.streamPreview = "";
     workflowState.stopRequested = false;
-    workflowState.batchProgress = { done: 0, total: orderedQueue.length, currentLabel: "Testing Gemini API key connection..." };
+    workflowState.abortController = abortController;
+
+    const AiSvc = window.StudySpace.AiService || {};
+    const cfg = typeof AiSvc.getConfiguredGeminiSettings === "function" ? AiSvc.getConfiguredGeminiSettings(profile.uid) : { model: "gemini-3.5-flash-lite", timeoutMs: 120000 };
+    workflowState.batchProgress = {
+      done: 0,
+      total: orderedQueue.length,
+      currentLabel: `Verifying ${cfg.model} (${Math.round(cfg.timeoutMs / 1000)}s timeout)...`
+    };
     renderPrepView(root, ctx, "qa");
 
-    // Pre-flight key connection check so invalid/leaked/unpropagated keys fail in seconds instead of stalling all questions
-    const keyMeta = KV ? KV.getKeyMeta(profile.uid) : null;
-    if (keyMeta && keyMeta.status !== "connected" && typeof window.StudySpace.AiService?.testGeminiConnection === "function") {
-      const conn = await window.StudySpace.AiService.testGeminiConnection(profile.uid);
-      if (!conn.ok) {
+    // Verify model availability once before starting batch (does NOT enforce a 12s limit!)
+    if (typeof AiSvc.verifyGeminiModel === "function") {
+      try {
+        await AiSvc.verifyGeminiModel({
+          apiKey: byokKey,
+          model: cfg.model,
+          timeoutMs: cfg.timeoutMs,
+          abortSignal: abortController?.signal || null
+        });
+      } catch (err) {
         workflowState.loading = false;
         workflowState.batchProgress = null;
-        workflowState.batchError = conn.message || "Gemini API key connection test failed.";
-        showToast(workflowState.batchError, "warning");
+        workflowState.abortController = null;
+        const msg = err?.category ? `[${err.category}] ${err.message}` : (err?.message || "Model verification failed.");
+        workflowState.batchError = msg;
+        showToast(msg, "warning");
         renderPrepView(root, ctx, "qa");
         return;
       }
@@ -713,19 +737,39 @@ window.StudySpace.ViewsPrep = (() => {
 
     let successCount = 0;
     let failCount = 0;
-    let consecutiveFailures = 0;
+    let completedCount = 0;
+    let fatalStopReason = "";
+    let lastStreamPaintAt = 0;
+    let persistQueue = Promise.resolve();
 
-    for (let i = 0; i < orderedQueue.length; i++) {
-      if (workflowState.stopRequested) {
-        workflowState.batchError = "Generation stopped by user. Any completed answers remain saved.";
-        break;
+    const serializePersist = (fn) => {
+      const next = persistQueue.then(fn, fn);
+      persistQueue = next.catch(() => {});
+      return next;
+    };
+
+    const paintStreamDom = (text) => {
+      const now = Date.now();
+      if (now - lastStreamPaintAt < 180) return;
+      lastStreamPaintAt = now;
+      workflowState.streamPreview = text;
+      const el = document.getElementById("qaStreamPreviewLine");
+      if (el) {
+        el.style.display = text ? "block" : "none";
+        el.textContent = text;
       }
-      const q = orderedQueue[i];
-      workflowState.generatingQIds = new Set([q.id]);
+    };
+
+    const runOneQuestion = async (q) => {
+      if (workflowState.stopRequested || fatalStopReason) return;
+      if (workflowState.generatingQIds.has(q.id)) return;
+      workflowState.generatingQIds.add(q.id);
+      const qLabel = q.originalNumber || "Question";
+
       workflowState.batchProgress = {
-        done: i,
+        done: completedCount,
         total: orderedQueue.length,
-        currentLabel: `Generating ${q.originalNumber || `Q${i + 1}`} (${i + 1}/${orderedQueue.length})...`
+        currentLabel: `Streaming ${qLabel} via ${cfg.model} (${completedCount + 1}/${orderedQueue.length})...`
       };
       renderPrepView(root, ctx, "qa");
 
@@ -743,19 +787,30 @@ window.StudySpace.ViewsPrep = (() => {
           question: q,
           detailLevel: workflowState.qaDetail,
           codingLanguage: workflowState.codingLanguage,
-          moduleQuestions: (state.questions || []).filter((x) => x.subjectId === subject.id && x.moduleId === mod.id)
-        });
-
-        await mutateState((s) => {
-          const stQ = (s.questions || []).find((x) => x.id === q.id);
-          if (stQ && res.item) {
-            stQ.answerResult = res.item;
+          moduleQuestions: (state.questions || []).filter((x) => x.subjectId === subject.id && x.moduleId === mod.id),
+          abortSignal: abortController?.signal || null,
+          onStreamChunk: ({ accumulatedText, elapsedMs }) => {
+            const cleanSnippet = String(accumulatedText || "").replace(/\s+/g, " ").trim();
+            const tail = cleanSnippet.length > 110 ? `...${cleanSnippet.slice(-110)}` : cleanSnippet;
+            paintStreamDom(`${qLabel} (${(elapsedMs / 1000).toFixed(1)}s, ${accumulatedText.length} chars): ${tail}`);
+          },
+          onRetry: ({ nextAttempt, maxAttempts, waitMs, category }) => {
+            paintStreamDom(`${qLabel} [${category}] — retrying attempt ${nextAttempt}/${maxAttempts} in ${(waitMs / 1000).toFixed(1)}s...`);
           }
         });
+
+        await serializePersist(() =>
+          mutateState((s) => {
+            const stQ = (s.questions || []).find((x) => x.id === q.id);
+            if (stQ && res.item) {
+              stQ.answerResult = res.item;
+            }
+          })
+        );
         workflowState.failedQIds.delete(q.id);
         delete workflowState.failedMessages[q.id];
         successCount += 1;
-        consecutiveFailures = 0;
+
         const partialFiltered = (state.questions || []).filter(
           (x) =>
             x.subjectId === subject.id &&
@@ -764,24 +819,52 @@ window.StudySpace.ViewsPrep = (() => {
         );
         workflowState.generatedDoc = buildModuleDocFromSavedQuestions(subject, mod, partialFiltered);
       } catch (err) {
-        workflowState.failedQIds.add(q.id);
-        workflowState.failedMessages[q.id] = err.message || "Gemini API request failed";
-        failCount += 1;
-        consecutiveFailures += 1;
-
-        if (err.isFatalAuth || (consecutiveFailures >= 2 && successCount === 0)) {
-          workflowState.batchError = err.message || "Gemini request failed repeatedly. Check API key or switch model.";
-          workflowState.generatingQIds.delete(q.id);
-          break;
+        const cat = err?.category ? `[${err.category}] ` : "";
+        const errMsg = `${cat}${err?.message || "Gemini API request failed"}`;
+        if (!err?.isUserCancelled) {
+          workflowState.failedQIds.add(q.id);
+          workflowState.failedMessages[q.id] = errMsg;
+          failCount += 1;
+        }
+        if (err?.isUserCancelled) {
+          fatalStopReason = "Generation cancelled by student. Any completed answers remain saved.";
+        } else if (err?.isFatalAuth) {
+          fatalStopReason = errMsg;
+          abortController?.abort();
         }
       } finally {
+        completedCount += 1;
         workflowState.generatingQIds.delete(q.id);
+        if (workflowState.batchProgress) {
+          workflowState.batchProgress.done = completedCount;
+        }
       }
+    };
 
-      // Gentle spacing between individual Gemini requests to avoid rate spikes
-      if (i < orderedQueue.length - 1 && !workflowState.stopRequested) {
-        await new Promise((r) => setTimeout(r, 350));
+    // Process canonical (non-duplicate) questions with controlled concurrency of 2, then duplicate references
+    const canonicalBatch = orderedQueue.filter((q) => !q.duplicateOf);
+    const duplicateBatch = orderedQueue.filter((q) => Boolean(q.duplicateOf));
+
+    const CONCURRENCY = Math.min(2, canonicalBatch.length || 1);
+    let cursor = 0;
+    const workers = Array.from({ length: CONCURRENCY }, async () => {
+      while (cursor < canonicalBatch.length && !workflowState.stopRequested && !fatalStopReason) {
+        const nextIdx = cursor++;
+        await runOneQuestion(canonicalBatch[nextIdx]);
+        if (cursor < canonicalBatch.length && !workflowState.stopRequested && !fatalStopReason) {
+          await new Promise((r) => setTimeout(r, 250));
+        }
       }
+    });
+    await Promise.all(workers);
+
+    for (const dupQ of duplicateBatch) {
+      if (workflowState.stopRequested || fatalStopReason) break;
+      await runOneQuestion(dupQ);
+    }
+
+    if (fatalStopReason) {
+      workflowState.batchError = fatalStopReason;
     }
 
     const updatedFiltered = (state.questions || []).filter(
@@ -792,6 +875,8 @@ window.StudySpace.ViewsPrep = (() => {
     );
     workflowState.loading = false;
     workflowState.batchProgress = null;
+    workflowState.streamPreview = "";
+    workflowState.abortController = null;
 
     if (successCount > 0) {
       workflowState.generatedDoc = buildModuleDocFromSavedQuestions(subject, mod, updatedFiltered);
@@ -848,7 +933,8 @@ window.StudySpace.ViewsPrep = (() => {
 
       document.getElementById("qaStopBatchBtn")?.addEventListener("click", () => {
         workflowState.stopRequested = true;
-        showToast("Stopping after current question finishes...", "info");
+        workflowState.abortController?.abort();
+        showToast("Cancelling active Gemini request...", "info");
       });
 
       document.getElementById("qaGenModuleBtn")?.addEventListener("click", () => {

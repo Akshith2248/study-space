@@ -45,7 +45,8 @@ def call_gemini(prompt_text, images_b64=None):
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         return None
-    model = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip()
+    model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+    timeout_sec = max(15, min(600, int(os.environ.get("GEMINI_TIMEOUT_SECONDS", "120") or 120)))
     url = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
     if images_b64:
@@ -66,7 +67,7 @@ def call_gemini(prompt_text, images_b64=None):
         headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=65) as resp:
+    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
         data = json.loads(resp.read().decode("utf-8"))
 
     chunks = []
@@ -108,7 +109,7 @@ def call_openai(prompt_text):
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=65) as resp:
+    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     choices = data.get("choices", [])
     return choices[0].get("message", {}).get("content", "").strip() if choices else None

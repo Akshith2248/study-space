@@ -53,6 +53,17 @@ window.StudySpace.ViewsPlanner = (() => {
           </div>
         </div>
 
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="aiCustomModelInput">Custom Model Override (Optional)</label>
+            <input type="text" id="aiCustomModelInput" class="input-control" value="${esc(meta.customModel || "")}" placeholder="e.g. gemini-3.5-flash-lite" />
+          </div>
+          <div class="form-group">
+            <label for="aiTimeoutInput">Request Timeout (seconds)</label>
+            <input type="number" id="aiTimeoutInput" class="input-control" min="15" max="600" value="${esc(meta.timeoutSeconds || 120)}" />
+          </div>
+        </div>
+
         <div class="form-group">
           <label for="aiKeyInput">Google Gemini API Key ${meta.hasKey ? `(Saved: ${esc(meta.maskedKey)})` : ""}</label>
           <div style="display: flex; gap: 8px;">
@@ -80,11 +91,16 @@ window.StudySpace.ViewsPlanner = (() => {
     const uidVal = profile?.uid;
     const keyInp = document.getElementById("aiKeyInput");
     const modelSel = document.getElementById("aiModelSel");
+    const customModelInp = document.getElementById("aiCustomModelInput");
+    const timeoutInp = document.getElementById("aiTimeoutInput");
     const toggleBtn = document.getElementById("aiToggleVisBtn");
     const testBtn = document.getElementById("aiTestConnBtn");
     const removeBtn = document.getElementById("aiRemoveKeyBtn");
     const resBox = document.getElementById("aiTestResultBox");
     const badge = document.getElementById("aiStatusBadge");
+
+    const effectiveModel = () => (customModelInp?.value.trim() || modelSel?.value || "gemini-3.5-flash-lite");
+    const effectiveTimeout = () => (KeyVault?.clampTimeoutSeconds ? KeyVault.clampTimeoutSeconds(timeoutInp?.value || 120) : 120);
 
     if (toggleBtn && keyInp) {
       toggleBtn.onclick = () => {
@@ -96,7 +112,11 @@ window.StudySpace.ViewsPlanner = (() => {
 
     if (modelSel && KeyVault) {
       modelSel.onchange = () => {
-        KeyVault.updateKeyMetadata(uidVal, { model: modelSel.value });
+        KeyVault.updateKeyMetadata(uidVal, {
+          model: modelSel.value,
+          customModel: customModelInp?.value.trim() || "",
+          timeoutSeconds: effectiveTimeout()
+        });
         if (typeof onChanged === "function") onChanged();
       };
     }
@@ -106,16 +126,18 @@ window.StudySpace.ViewsPlanner = (() => {
       if (!KeyVault) return;
       const rawKey = keyInp.value.trim();
       const model = modelSel.value;
+      const customModel = customModelInp?.value.trim() || "";
+      const timeoutSeconds = effectiveTimeout();
       if (!rawKey) {
-        KeyVault.updateKeyMetadata(uidVal, { model });
-        showToast("Gemini model preference updated.");
+        KeyVault.updateKeyMetadata(uidVal, { model, customModel, timeoutSeconds });
+        showToast(`Saved settings (${customModel || model}, ${timeoutSeconds}s timeout).`);
         if (typeof onChanged === "function") onChanged();
         return;
       }
       try {
-        await KeyVault.saveGeminiKey(uidVal, rawKey, model);
+        await KeyVault.saveGeminiKey(uidVal, rawKey, model, { customModel, timeoutSeconds });
         keyInp.value = "";
-        showToast("API key encrypted and saved locally!");
+        showToast("API key encrypted and saved in active session!");
         if (typeof onChanged === "function") onChanged();
       } catch (err) {
         showToast(err.message || "Could not save key.", "warning");
@@ -128,11 +150,23 @@ window.StudySpace.ViewsPlanner = (() => {
         testBtn.textContent = "Testing...";
         const typedKey = keyInp.value.trim();
         const model = modelSel.value;
-        const result = await testGeminiConnection(uidVal, typedKey || undefined, model);
+        const customModel = customModelInp?.value.trim() || "";
+        const targetModel = effectiveModel();
+        const timeoutSeconds = effectiveTimeout();
+        if (KeyVault) {
+          KeyVault.updateKeyMetadata(uidVal, { model, customModel, timeoutSeconds });
+        }
+        const result = await testGeminiConnection(uidVal, typedKey || undefined, targetModel, timeoutSeconds);
         if (result.ok && typedKey && KeyVault) {
           try {
-            await KeyVault.saveGeminiKey(uidVal, typedKey, model);
-            KeyVault.updateKeyMetadata(uidVal, { status: "connected", model, lastTestedAt: new Date().toISOString() });
+            await KeyVault.saveGeminiKey(uidVal, typedKey, model, { customModel, timeoutSeconds });
+            KeyVault.updateKeyMetadata(uidVal, {
+              status: "connected",
+              model,
+              customModel,
+              timeoutSeconds,
+              lastTestedAt: new Date().toISOString()
+            });
             keyInp.value = "";
           } catch {
             // ignore auto-save failure if session crypto unavailable
@@ -146,13 +180,13 @@ window.StudySpace.ViewsPlanner = (() => {
           resBox.style.backgroundColor = result.ok ? "var(--green-bg)" : "var(--red-bg)";
           resBox.style.color = result.ok ? "var(--green-accent)" : "var(--red-accent)";
           resBox.style.border = `1px solid ${result.ok ? "var(--green-mid)" : "var(--red-mid)"}`;
-          resBox.textContent = result.message;
+          resBox.textContent = result.ok ? result.message : `[${result.category || "Error"}] ${result.message}`;
         }
         if (badge) {
           badge.className = `badge ${result.ok ? "badge-green" : "badge-high"}`;
-          badge.textContent = result.ok ? `Connected (${model})` : "Connection Failed";
+          badge.textContent = result.ok ? `Connected (${targetModel})` : (result.category || "Connection Failed");
         }
-        showToast(result.message, result.ok ? "success" : "warning");
+        showToast(result.ok ? result.message : `[${result.category || "Error"}] ${result.message}`, result.ok ? "success" : "warning");
         if (typeof onChanged === "function") onChanged();
       };
     }

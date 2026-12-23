@@ -14,13 +14,22 @@ window.StudySpace.KeyVault = (() => {
   const LEGACY_LOCAL_PREFIX = "sv_byok_enc_";
   const memAesKeys = new Map();
 
+  const DEFAULT_MODEL = "gemini-3.5-flash-lite";
+  const DEFAULT_TIMEOUT_SECONDS = 120;
+
   const SUPPORTED_GEMINI_MODELS = [
-    { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash (Recommended — Fast & Accurate)" },
-    { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite (Ultra-Fast — High Quota)" },
-    { id: "gemini-3.6-flash", label: "Gemini 3.6 Flash (Balanced)" },
+    { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite (Recommended — Fast & Reliable)" },
+    { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash (Balanced)" },
+    { id: "gemini-3.6-flash", label: "Gemini 3.6 Flash (Standard)" },
     { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen (Frontier Reasoning)" },
     { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro (Complex Coding & Derivations)" }
   ];
+
+  function clampTimeoutSeconds(val) {
+    const n = parseInt(val, 10);
+    if (Number.isNaN(n) || n < 15) return DEFAULT_TIMEOUT_SECONDS;
+    return Math.min(600, n);
+  }
 
   function storageKey(uid) {
     return `${SESSION_PREFIX}${uid || "local"}`;
@@ -78,16 +87,25 @@ window.StudySpace.KeyVault = (() => {
     return out;
   }
 
-  async function saveGeminiKey(uid, rawKey, modelId = "gemini-3.8-flash") {
+  async function saveGeminiKey(uid, rawKey, modelId = DEFAULT_MODEL, options = {}) {
     purgeLegacyLocalKeys(uid);
     const clean = String(rawKey || "").trim();
     if (!clean || clean.length < 16) {
       throw new Error("Please enter a valid Google Gemini API key.");
     }
 
+    const existing = getKeyMeta(uid);
+    const timeoutSeconds = clampTimeoutSeconds(
+      options.timeoutSeconds !== undefined ? options.timeoutSeconds : existing.timeoutSeconds
+    );
+    const customModel =
+      options.customModel !== undefined ? String(options.customModel || "").trim() : (existing.customModel || "");
+
     const record = {
       provider: "google-gemini",
-      model: modelId || "gemini-3.8-flash",
+      model: String(modelId || existing.model || DEFAULT_MODEL).trim() || DEFAULT_MODEL,
+      customModel,
+      timeoutSeconds,
       maskedKey: maskApiKey(clean),
       updatedAt: new Date().toISOString(),
       status: "saved",
@@ -121,13 +139,18 @@ window.StudySpace.KeyVault = (() => {
 
   function getKeyMeta(uid) {
     purgeLegacyLocalKeys(uid);
+    const runtimeCfg = window.SEMESTERVERSE_GEMINI_CONFIG || {};
+    const cfgTimeout = clampTimeoutSeconds(runtimeCfg.timeoutSeconds || DEFAULT_TIMEOUT_SECONDS);
+    const cfgModel = String(runtimeCfg.model || DEFAULT_MODEL).trim();
     try {
       const raw = JSON.parse(sessionStorage.getItem(storageKey(uid)) || "null");
       if (!raw || !raw.ciphertext) {
         return {
           hasKey: false,
           provider: "google-gemini",
-          model: raw?.model || "gemini-3.8-flash",
+          model: raw?.model || cfgModel,
+          customModel: raw?.customModel || "",
+          timeoutSeconds: clampTimeoutSeconds(raw?.timeoutSeconds || cfgTimeout),
           maskedKey: "",
           status: "not_configured",
           updatedAt: null
@@ -136,14 +159,24 @@ window.StudySpace.KeyVault = (() => {
       return {
         hasKey: true,
         provider: raw.provider || "google-gemini",
-        model: raw.model || "gemini-3.8-flash",
+        model: raw.model || cfgModel,
+        customModel: raw.customModel || "",
+        timeoutSeconds: clampTimeoutSeconds(raw.timeoutSeconds || cfgTimeout),
         maskedKey: raw.maskedKey || "••••••••",
         status: raw.status || "saved",
         updatedAt: raw.updatedAt || null,
         encryptedMode: raw.encryptedMode || "session-aes-gcm"
       };
     } catch {
-      return { hasKey: false, provider: "google-gemini", model: "gemini-3.8-flash", maskedKey: "", status: "not_configured" };
+      return {
+        hasKey: false,
+        provider: "google-gemini",
+        model: cfgModel,
+        customModel: "",
+        timeoutSeconds: cfgTimeout,
+        maskedKey: "",
+        status: "not_configured"
+      };
     }
   }
 
@@ -180,6 +213,9 @@ window.StudySpace.KeyVault = (() => {
     try {
       const raw = JSON.parse(sessionStorage.getItem(storageKey(uid)) || "{}") || {};
       const next = { ...raw, ...updates };
+      if (next.timeoutSeconds !== undefined) {
+        next.timeoutSeconds = clampTimeoutSeconds(next.timeoutSeconds);
+      }
       sessionStorage.setItem(storageKey(uid), JSON.stringify(next));
       return getKeyMeta(uid);
     } catch {
@@ -194,7 +230,10 @@ window.StudySpace.KeyVault = (() => {
   }
 
   return {
+    DEFAULT_MODEL,
+    DEFAULT_TIMEOUT_SECONDS,
     SUPPORTED_GEMINI_MODELS,
+    clampTimeoutSeconds,
     saveGeminiKey,
     getKeyMeta,
     getDecryptedGeminiKey,

@@ -81,63 +81,233 @@ window.StudySpace.AiService = (() => {
   }
 
   /* ============================================================================
-     BYOK GOOGLE GEMINI CLIENT (Official v1beta generateContent + interactions fallback)
-     Security: Key passed strictly in x-goog-api-key header, NEVER in URL or logs.
+     BYOK GOOGLE GEMINI CLIENT
+     - Configurable model (default: gemini-3.5-flash-lite) & timeout (default: 120s)
+     - Model availability verification via GET /v1beta/models/{model}
+     - SSE streaming via :streamGenerateContent?alt=sse with progressive callbacks
+     - Exponential backoff retries (max 3 attempts) ONLY for transient failures
+     - Explicit 7-category error reporting; key passed strictly in x-goog-api-key header
      ============================================================================ */
+  const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+  const DEFAULT_TIMEOUT_MS = 120000;
+  const MAX_RETRY_ATTEMPTS = 3;
+  const verifiedModelCache = new Map();
+
+  function getConfiguredGeminiSettings(uid) {
+    const KV = window.StudySpace.KeyVault;
+    const meta = uid && KV ? KV.getKeyMeta(uid) : {};
+    const runtime = window.SEMESTERVERSE_GEMINI_CONFIG || {};
+    const model = String(
+      runtime.model || meta.customModel || meta.model || DEFAULT_GEMINI_MODEL
+    ).trim() || DEFAULT_GEMINI_MODEL;
+
+    let timeoutMs = DEFAULT_TIMEOUT_MS;
+    if (Number(runtime.timeoutMs) >= 15000) {
+      timeoutMs = Math.min(600000, Number(runtime.timeoutMs));
+    } else if (Number(runtime.timeoutSeconds) >= 15) {
+      timeoutMs = Math.min(600000, Number(runtime.timeoutSeconds) * 1000);
+    } else if (Number(meta.timeoutSeconds) >= 15) {
+      timeoutMs = Math.min(600000, Number(meta.timeoutSeconds) * 1000);
+    }
+
+    return { model, timeoutMs };
+  }
+
+  function createCategorizedError({ category, message, status = 0, retryable = false, isFatalAuth = false, isUserCancelled = false, retryAfterMs = 0 }) {
+    const err = new Error(message);
+    err.category = category;
+    err.status = status;
+    err.retryable = retryable;
+    err.isFatalAuth = isFatalAuth;
+    err.isRateLimit = category === "Rate limit" || category === "Quota exceeded";
+    err.isTimeout = category === "Request timeout";
+    err.isUserCancelled = isUserCancelled;
+    if (retryAfterMs) err.retryAfterMs = retryAfterMs;
+    return err;
+  }
+
   function buildGeminiFriendlyError(status, rawMsg, cleanKey) {
     const cleanMsg = safeRedact(rawMsg || `Gemini HTTP ${status}`, cleanKey);
     const low = cleanMsg.toLowerCase();
     const isAqKey = cleanKey.startsWith("AQ.");
 
-    let friendly = cleanMsg;
-    let isFatalAuth = false;
-    let isRateLimit = status === 429;
-
     if (low.includes("reported as leaked") || low.includes("leaked")) {
-      isFatalAuth = true;
-      friendly = "This Google Gemini API key was blocked because Google detected it as leaked/exposed. Generate a brand-new private key in Google AI Studio and never share it.";
-    } else if (
-      status === 401 ||
-      status === 403 ||
-      low.includes("api key not valid") ||
-      low.includes("api_key_invalid") ||
-      low.includes("permission_denied") ||
-      low.includes("unauthenticated") ||
-      low.includes("access_token_type_unsupported")
-    ) {
-      isFatalAuth = true;
-      friendly = isAqKey
-        ? `${cleanMsg}. Note: Brand-new AI Studio authorization keys (AQ...) can take ~60 seconds to activate, and keys shared publicly are auto-blocked by Google.`
-        : `${cleanMsg}. Please check your key in Google AI Studio (Profile -> AI Settings).`;
-    } else if (status === 404 || low.includes("not found for api version")) {
-      isFatalAuth = true;
-      friendly = `Selected Gemini model is unavailable for this key (${cleanMsg}). Try switching to Gemini 3.8 Flash or Gemini 3.5 Flash-Lite in AI Settings.`;
-    } else if (status === 429 || low.includes("quota") || low.includes("resource_exhausted") || low.includes("rate limit")) {
-      isRateLimit = true;
-      friendly = `Gemini rate limit / quota reached (${cleanMsg}). Wait 30–60s or switch to Gemini 3.5 Flash-Lite for higher free-tier RPM.`;
+      return createCategorizedError({
+        category: "Invalid API key",
+        status,
+        retryable: false,
+        isFatalAuth: true,
+        message: "Invalid API key: Google blocked this key because it was exposed publicly. Generate a fresh private key in Google AI Studio."
+      });
     }
 
-    const err = new Error(friendly);
-    err.status = status;
-    err.isFatalAuth = isFatalAuth;
-    err.isRateLimit = isRateLimit;
-    return err;
+    if (
+      status === 401 ||
+      low.includes("api key not valid") ||
+      low.includes("api_key_invalid") ||
+      low.includes("unauthenticated") ||
+      low.includes("access_token_type_unsupported") ||
+      (status === 403 && !low.includes("quota") && !low.includes("billing"))
+    ) {
+      return createCategorizedError({
+        category: "Invalid API key",
+        status,
+        retryable: false,
+        isFatalAuth: true,
+        message: isAqKey
+          ? `Invalid API key (${cleanMsg}). Brand-new AI Studio authorization keys (AQ...) can take ~60s to activate; leaked keys are permanently blocked.`
+          : `Invalid API key (${cleanMsg}). Verify your key in Profile -> AI Settings.`
+      });
+    }
+
+    if (
+      status === 404 ||
+      low.includes("not found for api version") ||
+      low.includes("is not supported for generatecontent") ||
+      low.includes("unknown model")
+    ) {
+      return createCategorizedError({
+        category: "Unsupported model",
+        status,
+        retryable: false,
+        isFatalAuth: true,
+        message: `Unsupported model (${cleanMsg}). Choose gemini-3.5-flash-lite or another supported model in AI Settings.`
+      });
+    }
+
+    if (
+      low.includes("limit: 0") ||
+      low.includes("exceeded your current quota") ||
+      low.includes("billing") ||
+      (status === 403 && low.includes("quota")) ||
+      low.includes("per day") ||
+      low.includes("daily limit")
+    ) {
+      return createCategorizedError({
+        category: "Quota exceeded",
+        status,
+        retryable: false,
+        isFatalAuth: true,
+        message: `Quota exceeded (${cleanMsg}). Check your Google AI Studio quota or billing plan.`
+      });
+    }
+
+    if (status === 429 || low.includes("rate limit") || low.includes("too many requests") || low.includes("resource_exhausted")) {
+      return createCategorizedError({
+        category: "Rate limit",
+        status,
+        retryable: true,
+        isFatalAuth: false,
+        message: `Rate limit reached (${cleanMsg}). Retrying with backoff...`
+      });
+    }
+
+    if (status === 408) {
+      return createCategorizedError({
+        category: "Request timeout",
+        status,
+        retryable: true,
+        message: `Request timeout (HTTP 408: ${cleanMsg}).`
+      });
+    }
+
+    if (status >= 500) {
+      return createCategorizedError({
+        category: "Server error",
+        status,
+        retryable: true,
+        message: `Server error (HTTP ${status}: ${cleanMsg}). Temporary Gemini backend issue.`
+      });
+    }
+
+    return createCategorizedError({
+      category: "Invalid request",
+      status,
+      retryable: false,
+      message: cleanMsg
+    });
   }
 
-  async function fetchWithTimeout(url, options, timeoutMs = 28000) {
+  function normalizeCaughtError(err, cleanKey, timeoutMs, userSignal) {
+    if (err && err.category) return err;
+    if (userSignal && userSignal.aborted) {
+      return createCategorizedError({
+        category: "Cancelled",
+        retryable: false,
+        isUserCancelled: true,
+        message: "Generation cancelled by student."
+      });
+    }
+    if (err && err.name === "AbortError") {
+      return createCategorizedError({
+        category: "Request timeout",
+        retryable: true,
+        message: `Request timeout: Gemini did not finish within ${Math.round(timeoutMs / 1000)}s.`
+      });
+    }
+    const msg = safeRedact(err?.message || "Network connection failed", cleanKey);
+    if (
+      err?.name === "TypeError" ||
+      /failed to fetch|networkerror|network request failed|load failed|err_network|internet_disconnected|socket|econn/i.test(msg)
+    ) {
+      return createCategorizedError({
+        category: "Network failure",
+        retryable: true,
+        message: `Network failure (${msg}). Check your internet connection or firewall.`
+      });
+    }
+    return createCategorizedError({
+      category: "Network failure",
+      retryable: true,
+      message: msg
+    });
+  }
+
+  async function fetchWithControl(url, options, timeoutMs = DEFAULT_TIMEOUT_MS, externalSignal = null) {
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    let timedOut = false;
+    let externalHandler = null;
+
+    if (controller && externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalHandler = () => controller.abort();
+        externalSignal.addEventListener("abort", externalHandler, { once: true });
+      }
+    }
+
+    const timer = controller
+      ? setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : null;
+
     try {
       return await fetch(url, controller ? { ...options, signal: controller.signal } : options);
     } catch (err) {
-      if (err && err.name === "AbortError") {
-        const timeoutErr = new Error(`Gemini request timed out after ${Math.round(timeoutMs / 1000)}s. Check network speed or switch to Gemini 3.5 Flash-Lite.`);
-        timeoutErr.isTimeout = true;
-        throw timeoutErr;
+      if (externalSignal?.aborted) {
+        throw createCategorizedError({
+          category: "Cancelled",
+          retryable: false,
+          isUserCancelled: true,
+          message: "Generation cancelled by student."
+        });
+      }
+      if (timedOut || err?.name === "AbortError") {
+        throw createCategorizedError({
+          category: "Request timeout",
+          retryable: true,
+          message: `Request timeout: exceeded ${Math.round(timeoutMs / 1000)}s limit.`
+        });
       }
       throw err;
     } finally {
       if (timer) clearTimeout(timer);
+      if (controller && externalSignal && externalHandler) {
+        externalSignal.removeEventListener("abort", externalHandler);
+      }
     }
   }
 
@@ -155,22 +325,218 @@ window.StudySpace.AiService = (() => {
     return null;
   }
 
+  async function sleepWithAbort(ms, signal) {
+    if (signal?.aborted) {
+      throw createCategorizedError({
+        category: "Cancelled",
+        retryable: false,
+        isUserCancelled: true,
+        message: "Generation cancelled by student."
+      });
+    }
+    await new Promise((resolve, reject) => {
+      const id = setTimeout(() => {
+        if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      const onAbort = signal
+        ? () => {
+            clearTimeout(id);
+            reject(
+              createCategorizedError({
+                category: "Cancelled",
+                retryable: false,
+                isUserCancelled: true,
+                message: "Generation cancelled by student."
+              })
+            );
+          }
+        : null;
+      if (signal && onAbort) signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  async function verifyGeminiModel({ apiKey, model = DEFAULT_GEMINI_MODEL, timeoutMs = DEFAULT_TIMEOUT_MS, abortSignal = null }) {
+    const cleanKey = String(apiKey || "").trim();
+    const cleanModel = String(model || DEFAULT_GEMINI_MODEL).trim();
+    if (!cleanKey) {
+      throw createCategorizedError({
+        category: "Invalid API key",
+        retryable: false,
+        isFatalAuth: true,
+        message: "Invalid API key: Google Gemini API key is required."
+      });
+    }
+
+    const cacheKey = `${cleanKey.slice(0, 8)}:${cleanKey.slice(-4)}:${cleanModel}`;
+    if (verifiedModelCache.has(cacheKey)) {
+      return verifiedModelCache.get(cacheKey);
+    }
+
+    let res;
+    try {
+      res = await fetchWithControl(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}`,
+        {
+          method: "GET",
+          headers: { "x-goog-api-key": cleanKey }
+        },
+        Math.min(timeoutMs, 30000),
+        abortSignal
+      );
+    } catch (err) {
+      throw normalizeCaughtError(err, cleanKey, timeoutMs, abortSignal);
+    }
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw buildGeminiFriendlyError(res.status, data?.error?.message || `HTTP ${res.status}`, cleanKey);
+    }
+
+    const methods = data.supportedGenerationMethods || [];
+    if (Array.isArray(methods) && methods.length > 0 && !methods.includes("generateContent") && !methods.includes("streamGenerateContent")) {
+      throw createCategorizedError({
+        category: "Unsupported model",
+        status: 400,
+        retryable: false,
+        isFatalAuth: true,
+        message: `Unsupported model: "${cleanModel}" does not support text generation (${methods.join(", ")}). Switch to gemini-3.5-flash-lite.`
+      });
+    }
+
+    const result = {
+      ok: true,
+      name: data.name || `models/${cleanModel}`,
+      displayName: data.displayName || cleanModel,
+      supportedGenerationMethods: methods
+    };
+    verifiedModelCache.set(cacheKey, result);
+    return result;
+  }
+
+  async function parseSseGeminiStream(res, onStreamChunk, startedAt, externalSignal) {
+    if (!res.body || typeof res.body.getReader !== "function") {
+      return null;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let fullText = "";
+    let chunkCount = 0;
+
+    const extractPartsText = (obj) => {
+      const parts = obj?.candidates?.[0]?.content?.parts || [];
+      return parts
+        .filter((p) => !p.thought && typeof p.text === "string")
+        .map((p) => p.text)
+        .join("");
+    };
+
+    try {
+      while (true) {
+        if (externalSignal?.aborted) {
+          try { await reader.cancel(); } catch { /* ignore */ }
+          throw createCategorizedError({
+            category: "Cancelled",
+            retryable: false,
+            isUserCancelled: true,
+            message: "Generation cancelled by student."
+          });
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        const events = buffer.split(/\r?\n\r?\n/);
+        buffer = events.pop() || "";
+
+        for (const ev of events) {
+          const lines = ev.split(/\r?\n/);
+          const dataLines = [];
+          for (const ln of lines) {
+            if (ln.startsWith("data:")) dataLines.push(ln.slice(5).trim());
+          }
+          if (!dataLines.length) continue;
+          const rawJson = dataLines.join("\n");
+          if (rawJson === "[DONE]") continue;
+          try {
+            const parsed = JSON.parse(rawJson);
+            const delta = extractPartsText(parsed);
+            if (delta) {
+              fullText += delta;
+              chunkCount += 1;
+              if (typeof onStreamChunk === "function") {
+                onStreamChunk({
+                  delta,
+                  accumulatedText: fullText,
+                  chunkCount,
+                  elapsedMs: Date.now() - startedAt
+                });
+              }
+            }
+          } catch {
+            // ignore incomplete JSON chunk lines
+          }
+        }
+      }
+      if (buffer.trim()) {
+        for (const ln of buffer.split(/\r?\n/)) {
+          if (ln.startsWith("data:")) {
+            const rawJson = ln.slice(5).trim();
+            if (rawJson && rawJson !== "[DONE]") {
+              try {
+                const parsed = JSON.parse(rawJson);
+                const delta = extractPartsText(parsed);
+                if (delta) {
+                  fullText += delta;
+                  chunkCount += 1;
+                  if (typeof onStreamChunk === "function") {
+                    onStreamChunk({ delta, accumulatedText: fullText, chunkCount, elapsedMs: Date.now() - startedAt });
+                  }
+                }
+              } catch {
+                // ignore trailing fragment
+              }
+            }
+          }
+        }
+      }
+    } finally {
+      try { reader.releaseLock(); } catch { /* ignore */ }
+    }
+
+    return fullText.trim();
+  }
+
   async function invokeGeminiDirect({
     apiKey,
-    model = "gemini-3.8-flash",
+    model = DEFAULT_GEMINI_MODEL,
     promptText,
     imagesB64 = [],
     expectJson = false,
-    timeoutMs = 28000
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    stream = true,
+    onStreamChunk = null,
+    onRetry = null,
+    abortSignal = null,
+    skipModelCheck = false
   }) {
     const cleanKey = String(apiKey || "").trim();
     if (!cleanKey) {
-      const e = new Error("Gemini API key is required.");
-      e.isFatalAuth = true;
-      throw e;
+      throw createCategorizedError({
+        category: "Invalid API key",
+        retryable: false,
+        isFatalAuth: true,
+        message: "Invalid API key: Gemini API key is required."
+      });
     }
 
-    const cleanModel = String(model || "gemini-3.8-flash").trim();
+    const cleanModel = String(model || DEFAULT_GEMINI_MODEL).trim();
+    const effectiveTimeoutMs = Math.max(15000, Math.min(600000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS));
+
+    if (!skipModelCheck) {
+      await verifyGeminiModel({ apiKey: cleanKey, model: cleanModel, timeoutMs: effectiveTimeoutMs, abortSignal });
+    }
 
     const buildParts = () => {
       const parts = [{ text: promptText }];
@@ -186,41 +552,67 @@ window.StudySpace.AiService = (() => {
       return parts;
     };
 
-    const runGenerateContent = async (includeThinkingConfig = true) => {
-      const generationConfig = {};
-      if (expectJson) generationConfig.responseMimeType = "application/json";
+    const buildRequestBody = (includeThinkingConfig = true, includeJsonMime = expectJson) => {
+      const generationConfig = { maxOutputTokens: 8192 };
+      if (includeJsonMime) generationConfig.responseMimeType = "application/json";
       if (includeThinkingConfig) {
         const tc = buildThinkingConfigForModel(cleanModel);
         if (tc) generationConfig.thinkingConfig = tc;
       }
+      return {
+        contents: [{ parts: buildParts() }],
+        generationConfig
+      };
+    };
 
-      const bodyObj = { contents: [{ parts: buildParts() }] };
-      if (Object.keys(generationConfig).length > 0) {
-        bodyObj.generationConfig = generationConfig;
+    const executeSingleAttempt = async (useStream, includeThinkingConfig = true) => {
+      const startedAt = Date.now();
+      const action = useStream ? "streamGenerateContent?alt=sse" : "generateContent";
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:${action}`;
+      const bodyObj = buildRequestBody(includeThinkingConfig, expectJson);
+
+      let res;
+      try {
+        res = await fetchWithControl(
+          url,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": cleanKey
+            },
+            body: JSON.stringify(bodyObj)
+          },
+          effectiveTimeoutMs,
+          abortSignal
+        );
+      } catch (err) {
+        throw normalizeCaughtError(err, cleanKey, effectiveTimeoutMs, abortSignal);
       }
 
-      const res = await fetchWithTimeout(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": cleanKey
-          },
-          body: JSON.stringify(bodyObj)
-        },
-        timeoutMs
-      );
-      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        const rawMsg = errData?.error?.message || `Gemini HTTP ${res.status}`;
+        if (res.status === 400 && includeThinkingConfig && /thinking|generationConfig|unknown name/i.test(rawMsg)) {
+          return executeSingleAttempt(useStream, false);
+        }
+        const err = buildGeminiFriendlyError(res.status, rawMsg, cleanKey);
         const retryAfterRaw = res.headers?.get?.("retry-after");
-        const err = buildGeminiFriendlyError(res.status, data?.error?.message || `Gemini HTTP ${res.status}`, cleanKey);
         if (retryAfterRaw) {
           const sec = parseInt(retryAfterRaw, 10);
-          if (!Number.isNaN(sec) && sec > 0) err.retryAfterMs = Math.min(8000, Math.max(2000, sec * 1000));
+          if (!Number.isNaN(sec) && sec > 0) err.retryAfterMs = Math.min(15000, Math.max(1500, sec * 1000));
         }
         throw err;
       }
+
+      if (useStream) {
+        const streamedText = await parseSseGeminiStream(res, onStreamChunk, startedAt, abortSignal);
+        if (streamedText) return streamedText;
+        // If stream body was empty or ReadableStream unavailable, fall back cleanly to unary generateContent
+        return executeSingleAttempt(false, includeThinkingConfig);
+      }
+
+      const data = await res.json().catch(() => ({}));
       const txt = (data.candidates?.[0]?.content?.parts || [])
         .filter((p) => !p.thought && typeof p.text === "string")
         .map((p) => p.text)
@@ -228,112 +620,86 @@ window.StudySpace.AiService = (() => {
         .trim();
       if (!txt) {
         const reason = data.candidates?.[0]?.finishReason || data.promptFeedback?.blockReason || "empty response";
-        throw new Error(`Gemini returned no text (${reason}). Please retry.`);
+        throw createCategorizedError({
+          category: "Server error",
+          status: 500,
+          retryable: true,
+          message: `Server error: Gemini returned no text (${reason}).`
+        });
+      }
+      if (typeof onStreamChunk === "function") {
+        onStreamChunk({ delta: txt, accumulatedText: txt, chunkCount: 1, elapsedMs: Date.now() - startedAt });
       }
       return txt;
     };
 
-    const runInteractionsFallback = async () => {
-      let inputPayload = promptText;
-      if (Array.isArray(imagesB64) && imagesB64.length > 0) {
-        inputPayload = [{ type: "text", text: promptText }];
-        for (const img of imagesB64.slice(0, 8)) {
-          const rawImg = typeof img === "object" && img !== null ? img.dataUrl || "" : String(img);
-          const cleanImg = rawImg.split(",").pop();
-          if (cleanImg) {
-            inputPayload.push({ type: "image", data: cleanImg, mime_type: "image/jpeg" });
-          }
-        }
-      }
-      const res = await fetchWithTimeout(
-        "https://generativelanguage.googleapis.com/v1beta/interactions",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": cleanKey
-          },
-          body: JSON.stringify({
-            model: cleanModel,
-            input: inputPayload,
-            generation_config: { thinking_level: "low" },
-            store: false
-          })
-        },
-        timeoutMs
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw buildGeminiFriendlyError(res.status, data?.error?.message || `Gemini HTTP ${res.status}`, cleanKey);
-      }
-      const chunks = [];
-      if (typeof data.output_text === "string" && data.output_text.trim()) {
-        chunks.push(data.output_text.trim());
-      }
-      if (!chunks.length) {
-        for (const step of data.steps || []) {
-          if (step.type === "model_output") {
-            for (const item of step.content || []) {
-              if (item.type === "text" && item.text) chunks.push(item.text);
-            }
-          }
-        }
-      }
-      if (!chunks.length) {
-        for (const out of data.outputs || []) {
-          if ((out.type === "text" || (!out.type && out.text)) && out.text) chunks.push(out.text);
-        }
-      }
-      const txt = chunks.join("\n").trim();
-      if (!txt) {
-        throw new Error("Gemini Interactions API returned an empty output.");
-      }
-      return txt;
-    };
+    let lastErr = null;
+    for (let attempt = 1; attempt <= MAX_RETRY_ATTEMPTS; attempt++) {
+      try {
+        return await executeSingleAttempt(Boolean(stream), true);
+      } catch (rawErr) {
+        const err = normalizeCaughtError(rawErr, cleanKey, effectiveTimeoutMs, abortSignal);
+        lastErr = err;
 
-    try {
-      return await runGenerateContent(true);
-    } catch (err) {
-      if (err.isFatalAuth || err.isTimeout) throw err;
-
-      if (err.isRateLimit) {
-        const waitMs = err.retryAfterMs || 4000;
-        await new Promise((r) => setTimeout(r, waitMs));
-        return await runGenerateContent(true);
-      }
-
-      // If thinkingConfig isn't recognized by a specific preview/model version, retry plain generateContent, then interactions
-      if (err.status === 400 && /thinking|generationConfig|unknown name/i.test(err.message || "")) {
-        try {
-          return await runGenerateContent(false);
-        } catch (err2) {
-          if (err2.isFatalAuth) throw err2;
-          return await runInteractionsFallback();
+        if (err.isUserCancelled || !err.retryable || attempt >= MAX_RETRY_ATTEMPTS) {
+          throw err;
         }
+
+        const expDelay = Math.min(12000, 1500 * Math.pow(2, attempt - 1));
+        const jitter = Math.floor(Math.random() * 400);
+        const waitMs = err.retryAfterMs ? Math.max(err.retryAfterMs, expDelay) : (expDelay + jitter);
+
+        if (typeof onRetry === "function") {
+          onRetry({
+            attempt,
+            maxAttempts: MAX_RETRY_ATTEMPTS,
+            nextAttempt: attempt + 1,
+            waitMs,
+            category: err.category,
+            message: err.message
+          });
+        }
+        await sleepWithAbort(waitMs, abortSignal);
       }
-      throw err;
     }
+
+    throw lastErr || createCategorizedError({ category: "Network failure", retryable: true, message: "Request failed after retries." });
   }
 
-  async function testGeminiConnection(uid, rawKeyOptional, modelId) {
+  async function testGeminiConnection(uid, rawKeyOptional, modelId, timeoutSecondsOptional) {
     const KV = window.StudySpace.KeyVault;
+    const cfg = getConfiguredGeminiSettings(uid);
     const key = String(rawKeyOptional || (KV ? await KV.getDecryptedGeminiKey(uid) : "")).trim();
-    const targetModel = modelId || KV?.getKeyMeta(uid)?.model || "gemini-3.8-flash";
+    const targetModel = String(modelId || cfg.model || DEFAULT_GEMINI_MODEL).trim();
+    const timeoutMs = timeoutSecondsOptional
+      ? Math.max(15000, Math.min(600000, Number(timeoutSecondsOptional) * 1000))
+      : cfg.timeoutMs;
+
     if (!key) {
-      return { ok: false, isFatalAuth: true, message: "No Gemini API key provided." };
+      return { ok: false, category: "Invalid API key", isFatalAuth: true, message: "No Gemini API key provided." };
     }
+    const startedAt = Date.now();
     try {
+      await verifyGeminiModel({ apiKey: key, model: targetModel, timeoutMs });
       const reply = await invokeGeminiDirect({
         apiKey: key,
         model: targetModel,
         promptText: "Reply with the single word OK.",
         expectJson: false,
-        timeoutMs: 12000
+        timeoutMs,
+        stream: true,
+        skipModelCheck: true
       });
+      const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
       if (KV) {
         KV.updateKeyMetadata(uid, { status: "connected", model: targetModel, lastTestedAt: new Date().toISOString() });
       }
-      return { ok: Boolean(reply), model: targetModel, message: `Connected to ${targetModel}` };
+      return {
+        ok: Boolean(reply),
+        model: targetModel,
+        elapsedMs: Date.now() - startedAt,
+        message: `Connected to ${targetModel} (${elapsedSec}s, streaming ready)`
+      };
     } catch (err) {
       if (KV) {
         KV.updateKeyMetadata(uid, { status: "error" });
@@ -341,8 +707,10 @@ window.StudySpace.AiService = (() => {
       return {
         ok: false,
         model: targetModel,
+        category: err.category || "Network failure",
         isFatalAuth: Boolean(err.isFatalAuth),
         isRateLimit: Boolean(err.isRateLimit),
+        isTimeout: Boolean(err.isTimeout),
         message: safeRedact(err.message || "Connection test failed.", key)
       };
     }
@@ -942,7 +1310,10 @@ Return ONLY valid JSON:
     question,
     detailLevel,
     codingLanguage = "C",
-    moduleQuestions = []
+    moduleQuestions = [],
+    onStreamChunk = null,
+    onRetry = null,
+    abortSignal = null
   }) {
     if (!question) {
       throw new Error("Missing question data.");
@@ -977,10 +1348,15 @@ Return ONLY valid JSON:
 
     const KV = window.StudySpace.KeyVault;
     const byokKey = KV ? await KV.getDecryptedGeminiKey(uid) : "";
-    const selectedModel = KV ? KV.getKeyMeta(uid).model : "gemini-3.8-flash";
+    const cfg = getConfiguredGeminiSettings(uid);
 
     if (!byokKey) {
-      throw new Error("Personal Google Gemini API key required. Go to Profile -> AI Settings to enter and test your key.");
+      throw createCategorizedError({
+        category: "Invalid API key",
+        isFatalAuth: true,
+        retryable: false,
+        message: "Personal Google Gemini API key required. Go to Profile -> AI Settings to enter and test your key."
+      });
     }
 
     const singlePrompt = buildMasterQaPrompt({
@@ -1002,16 +1378,24 @@ Return ONLY valid JSON:
 
     const raw = await invokeGeminiDirect({
       apiKey: byokKey,
-      model: selectedModel,
+      model: cfg.model,
       promptText: singlePrompt,
       expectJson: true,
-      timeoutMs: 32000
+      timeoutMs: cfg.timeoutMs,
+      stream: true,
+      onStreamChunk,
+      onRetry,
+      abortSignal
     });
 
     const parsed = parseJsonFromLlm(raw);
     const firstItem = parsed && Array.isArray(parsed.items) && parsed.items.length ? parsed.items[0] : null;
     if (!firstItem || !Array.isArray(firstItem.answerBlocks) || firstItem.answerBlocks.length === 0) {
-      throw new Error("Gemini returned an empty or malformed JSON answer. Please retry.");
+      throw createCategorizedError({
+        category: "Server error",
+        retryable: true,
+        message: "Gemini returned an empty or malformed JSON answer. Please retry."
+      });
     }
 
     firstItem.number = origNum;
@@ -1025,7 +1409,7 @@ Return ONLY valid JSON:
       : (question.sourceRef || "QB");
     firstItem.validation = validateQaAnswer(question, firstItem, moduleQuestions);
 
-    return { item: firstItem, generatedBy: `byok:${selectedModel}` };
+    return { item: firstItem, generatedBy: `byok:${cfg.model}` };
   }
 
   /* ============================================================================
@@ -1034,7 +1418,7 @@ Return ONLY valid JSON:
   async function extractMaterialsViaBackend({ sources, uid }) {
     const KV = window.StudySpace.KeyVault;
     const byokKey = uid && KV ? await KV.getDecryptedGeminiKey(uid) : "";
-    const model = uid && KV ? KV.getKeyMeta(uid).model : "gemini-3.8-flash";
+    const cfg = getConfiguredGeminiSettings(uid);
     const hasImages = sources.some((s) => (s.pageImages || []).length > 0);
 
     // Run BYOK Gemini Vision OCR first when scanned/diagram pages exist and student provided a personal key
@@ -1043,7 +1427,7 @@ Return ONLY valid JSON:
         const imgs = sources.flatMap((s) => s.pageImages || []).slice(0, 8);
         const combinedTxt = sources.map((s) => `=== ${s.filename} ===\n${(s.text || "").slice(0, 12000)}`).join("\n\n");
         const prompt = `Extract complete Question Bank & syllabus structure from these pages. Preserve EVERY complete original question verbatim (including continuation lines, math symbols, recurrence relations, and numbers), originalNumber (e.g. Q1), part (Part A/B/C), marks (2M/5M/10M), moduleNumber, sourceRef, and pageNumber. Do NOT invent missing parts—set "needsReview": true if any question text is cut off or depends on an unreadable figure. Return ONLY valid JSON with subjectName, subjectCode, modules, questions.\n\n${combinedTxt.slice(0, 26000)}`;
-        const raw = await invokeGeminiDirect({ apiKey: byokKey, model, promptText: prompt, imagesB64: imgs, expectJson: true, timeoutMs: 30000 });
+        const raw = await invokeGeminiDirect({ apiKey: byokKey, model: cfg.model, promptText: prompt, imagesB64: imgs, expectJson: true, timeoutMs: cfg.timeoutMs, stream: false });
         const parsed = parseJsonFromLlm(raw);
         if (parsed && Array.isArray(parsed.modules)) {
           parsed.questions = (parsed.questions || []).map((q) => {
@@ -1057,7 +1441,7 @@ Return ONLY valid JSON:
           const enriched = enrichQuestionsWithDuplicatesAndSummary(parsed.modules, parsed.questions || []);
           parsed.questions = enriched.questions;
           parsed.analysisSummary = enriched.analysisSummary;
-          parsed.extractionSource = `byok-ocr:${model}`;
+          parsed.extractionSource = `byok-ocr:${cfg.model}`;
           return parsed;
         }
       } catch {
@@ -1238,7 +1622,10 @@ Return ONLY valid JSON:
   return {
     checkBackendHealth,
     fetchUrlViaBackend,
+    getConfiguredGeminiSettings,
+    verifyGeminiModel,
     testGeminiConnection,
+    invokeGeminiDirect,
     assessQuestionCompleteness,
     extractMaterialsViaBackend,
     generateSingleQaQuestionWithByok,
