@@ -45,7 +45,7 @@ def call_gemini(prompt_text, images_b64=None):
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         return None
-    model = os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen").strip()
+    model = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip()
     url = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
     if images_b64:
@@ -73,6 +73,10 @@ def call_gemini(prompt_text, images_b64=None):
             for item in step.get("content", []):
                 if item.get("type") == "text" and item.get("text"):
                     chunks.append(item["text"])
+    if not chunks:
+        for out in data.get("outputs", []):
+            if out.get("type") == "text" and out.get("text"):
+                chunks.append(out["text"])
     return "\n".join(chunks).strip()
 
 
@@ -279,14 +283,38 @@ def clean_question_topic_phrase(q_text):
 
 
 def question_dedupe_key(q_text):
+    syn = {
+        "properties": "characteristic",
+        "characteristics": "characteristic",
+        "features": "characteristic",
+        "attributes": "characteristic",
+        "merits": "advantage",
+        "advantages": "advantage",
+        "benefits": "advantage",
+        "demerits": "disadvantage",
+        "disadvantages": "disadvantage",
+        "limitations": "disadvantage",
+        "drawbacks": "disadvantage",
+        "uses": "application",
+        "applications": "application",
+        "compare": "difference",
+        "differentiate": "difference",
+        "distinguish": "difference",
+        "differences": "difference",
+        "working": "operation",
+        "functioning": "operation",
+        "operations": "operation",
+    }
     stop = {
         "the", "a", "an", "in", "of", "and", "or", "to", "for", "with", "explain", "define",
         "discuss", "describe", "what", "are", "is", "how", "why", "briefly", "detail", "write",
-        "short", "note", "notes", "about", "its", "their", "give", "examples", "example", "diagram"
+        "short", "note", "notes", "about", "its", "their", "give", "examples", "example", "diagram",
+        "important", "main", "various", "different"
     }
-    words = [w.rstrip("s") for w in re.findall(r"[a-z0-9]+", (q_text or "").lower()) if len(w) > 2]
-    core = [w for w in words if w not in stop]
-    return " ".join(sorted(set(core))[:6])
+    raw_words = [w.rstrip("s") for w in re.findall(r"[a-z0-9]+", (q_text or "").lower()) if len(w) > 2]
+    norm_words = [syn.get(w, syn.get(w + "s", w)) for w in raw_words]
+    core = [w for w in norm_words if w not in stop]
+    return " ".join(sorted(set(core))[:7])
 
 
 def normalize_roman_or_int(token):
@@ -318,7 +346,7 @@ def extract_academic_structure_fallback(sources):
 
     module_re = re.compile(r"^(?:module|unit|chapter)\s*[-:]?\s*([0-9ivx]+)\b[:.\-\s]*(.*)$", re.I)
     part_re = re.compile(r"^PART\s+([A-C])\b(.*)$", re.I)
-    row_re = re.compile(r"^(\d{1,2})(?:\s+(.*))?$")
+    row_re = re.compile(r"^(?:Q\.?\s*)?(\d{1,2}(?:\s*\([a-z]\)|[a-z])?)(?:[.)]\s*|\s+)(.*)$", re.I)
     tax_re = re.compile(r"^(?:Understand|Remember|Apply|Analyze|Evaluate|Create)\b", re.I)
     rub_re = re.compile(r"^(?:Learner\s+to\s+recal+|The\s+learner\s+|Learners\s+|CO\s*\d+|Q\.?\s*No\b|Course\s+Coordinator|HOD\b)", re.I)
     page_re = re.compile(r"^(?:===\s*Page\s*(\d+)\s*===|Page\s+(\d+))$", re.I)
@@ -384,31 +412,48 @@ def extract_academic_structure_fallback(sources):
         in_rubric = False
         q_buf = []
 
+        q_num_buf = ""
+
         def flush_qb_q():
-            nonlocal collecting_q, in_rubric, q_buf
+            nonlocal collecting_q, in_rubric, q_buf, q_num_buf
             if not q_buf:
                 collecting_q = False
                 in_rubric = False
+                q_num_buf = ""
                 return
             full_q = re.sub(r"\s+", " ", " ".join(q_buf)).strip()
             full_q = re.split(r"\s+(?:Understand|Remember|Apply|Analyze|Evaluate|Create)\b", full_q, maxsplit=1, flags=re.I)[0].strip()
+            orig_num = q_num_buf or str(len(all_questions) + 1)
             q_buf = []
+            q_num_buf = ""
             collecting_q = False
             in_rubric = False
             if len(full_q) < 10:
                 return
 
-            marks_m = re.search(r"\((\d{1,2})\s*(?:M|marks?)\)", full_q, re.I)
-            marks = f"{marks_m.group(1)}M" if marks_m else ("10M" if current_part == "Part B" else ("2M" if current_part == "Part C" else "5M"))
+            marks_m = re.search(r"[\(\[]\s*(\d{1,2})\s*(?:M|marks?)\s*[\)\]]|\b(\d{1,2})\s+marks?\b", full_q, re.I)
+            parsed_m = (marks_m.group(1) or marks_m.group(2)) if marks_m else None
+            if parsed_m:
+                marks = f"{parsed_m}M"
+            elif current_part == "Part A":
+                marks = "2M"
+            elif current_part == "Part C":
+                marks = "10M"
+            else:
+                marks = "5M"
+
             clean_topic = clean_question_topic_phrase(full_q)[:110]
             mod_ref = current_mod or get_or_create_mod(1, "General")
             dkey = f"{mod_ref['moduleNumber']}:{question_dedupe_key(full_q)}"
 
-            if dkey in seen_q_keys:
-                seen_q_keys[dkey]["frequency"] += 1
-                return
+            dup_of = None
+            if dkey in seen_q_keys and len(dkey.split(":", 1)[1].split()) >= 2:
+                canonical = seen_q_keys[dkey]
+                canonical["frequency"] = canonical.get("frequency", 1) + 1
+                dup_of = canonical.get("originalNumber")
 
             q_obj = {
+                "originalNumber": f"Q{orig_num}" if not str(orig_num).upper().startswith("Q") else str(orig_num),
                 "question": full_q,
                 "part": current_part,
                 "marks": marks,
@@ -418,8 +463,10 @@ def extract_academic_structure_fallback(sources):
                 "sourceRef": filename,
                 "pageNumber": current_page,
                 "frequency": 1,
+                "duplicateOf": dup_of,
             }
-            seen_q_keys[dkey] = q_obj
+            if dkey not in seen_q_keys:
+                seen_q_keys[dkey] = q_obj
             all_questions.append(q_obj)
 
             # Add distilled topic only if module has < 20 main topics and topic not already in official syllabus
@@ -486,10 +533,12 @@ def extract_academic_structure_fallback(sources):
                     i += 1
                     continue
                 rm = row_re.match(ln)
-                if rm and 1 <= int(rm.group(1)) <= 40 and (not collecting_q or in_rubric or (rm.group(2) and rm.group(2)[0].isupper())):
+                rm_num = int(re.match(r"(\d+)", rm.group(1)).group(1)) if rm else 0
+                if rm and 1 <= rm_num <= 50 and (not collecting_q or in_rubric or (rm.group(2) and rm.group(2).strip() and rm.group(2).strip()[0].isupper())):
                     flush_qb_q()
                     collecting_q = True
                     in_rubric = False
+                    q_num_buf = re.sub(r"\s+", "", rm.group(1))
                     if rm.group(2):
                         q_buf.append(rm.group(2).strip())
                     i += 1
@@ -535,6 +584,20 @@ def extract_academic_structure_fallback(sources):
         m["questionCount"] = sum(1 for q in all_questions if q["moduleNumber"] == m["moduleNumber"])
         m["topicCount"] = len(m["topics"])
 
+    marks_dist = {}
+    for q in all_questions:
+        mk = q.get("marks") or "5M"
+        marks_dist[mk] = marks_dist.get(mk, 0) + 1
+    similar_pairs = [
+        {
+            "originalNumber": q.get("originalNumber"),
+            "question": q.get("question"),
+            "duplicateOf": q.get("duplicateOf"),
+            "moduleNumber": q.get("moduleNumber"),
+        }
+        for q in all_questions if q.get("duplicateOf")
+    ]
+
     return {
         "subjectName": combined_subject or "Uploaded Academic Subject",
         "subjectCode": combined_code,
@@ -544,9 +607,20 @@ def extract_academic_structure_fallback(sources):
         "algorithms": algorithms[:20],
         "diagrams": diagrams[:20],
         "duplicateFiles": duplicate_files,
+        "analysisSummary": {
+            "totalModules": len(ordered_mods),
+            "totalQuestions": len(all_questions),
+            "questionsPerModule": [
+                {"moduleNumber": m["moduleNumber"], "moduleName": m["name"], "count": m["questionCount"]}
+                for m in ordered_mods
+            ],
+            "marksDistribution": marks_dist,
+            "similarQuestionsCount": len(similar_pairs),
+            "similarPairs": similar_pairs,
+        },
         "extractionSource": "built-in-analyzer",
         "notice": (
-            f"Analysed {len(sources)} source(s): identified {len(ordered_mods)} module(s) and {len(all_questions)} unique question(s)."
+            f"Analysed {len(sources)} source(s): {len(ordered_mods)} module(s), {len(all_questions)} question(s), {len(similar_pairs)} similar question(s) detected."
             + (f" Skipped duplicate file(s): {', '.join(duplicate_files)}." if duplicate_files else "")
         ),
     }
@@ -576,40 +650,101 @@ def build_fallback_qa(payload):
 
     items = []
     context_text = mod.get("rawExcerpt") or ""
+    coding_lang = payload.get("codingLanguage") or "C"
     for idx, q in enumerate(questions, 1):
         marks = q.get("marks") or "5M"
         q_text = q.get("question", "")
+        orig_num = q.get("originalNumber") or f"Q{idx}"
+        dup_of = q.get("duplicateOf")
         topic_hint = q.get("topicName") or "Core Concept"
         matching_topic = next((t for t in (mod.get("topics") or []) if t.get("name", "").lower() in topic_hint.lower() or topic_hint.lower() in t.get("name", "").lower()), None)
         ctx = (matching_topic or {}).get("syllabusContext") or context_text[:260]
 
-        is_10m = "10" in marks or "8" in marks or detail == "Detailed explanation"
-        is_2m = "2" in marks or "3" in marks
+        if dup_of:
+            items.append({
+                "number": orig_num,
+                "originalNumber": orig_num,
+                "question": q_text,
+                "part": q.get("part", "Part A"),
+                "marks": marks,
+                "duplicateOf": dup_of,
+                "sourceRef": f"{q.get('sourceRef', 'QB')} (p.{q.get('pageNumber', 1)})",
+                "answerBlocks": [
+                    {"heading": "Reference", "text": f"Refer to {dup_of} – Same answer."}
+                ],
+                "validation": {"passed": True, "notes": ["Valid same-module duplicate reference."]},
+            })
+            continue
 
+        is_2m = "2" in marks or "3" in marks
+        asks_algo = bool(re.search(r"\b(?:algorithm|pseudocode|procedure|steps?)\b", q_text, re.I))
+        asks_code = bool(re.search(r"\b(?:program|code|implement(?:ation)?|write\s+a\s+(?:c|c\+\+|java|python)|function\s+for)\b", q_text, re.I))
+        asks_cmp = bool(re.search(r"\b(?:compare|differentiate|distinguish|differences?\s+between|versus|\bvs\.?\b)\b", q_text, re.I))
+        asks_char = bool(re.search(r"\b(?:characteristics?|features?|properties?|advantages?|merits?|disadvantages?|limitations?|applications?|uses?)\b", q_text, re.I))
+
+        answer_blocks = []
         if is_2m and detail != "Detailed explanation":
-            answer_blocks = [
-                {"heading": "Direct Answer", "text": f"[Source Ref: {q.get('sourceRef', 'QB')} p.{q.get('pageNumber', 1)}] {topic_hint}: {ctx or 'Core concept from the selected module.'}"},
-                {"heading": "Key Point", "text": "[AI-Generated Exam Tip] State the crisp definition and one direct example in 3-4 lines for full 2 marks."},
-            ]
-        elif is_10m:
-            answer_blocks = [
-                {"heading": "1. Definition & Introduction", "text": f"{topic_hint} — {ctx or 'Extracted syllabus concept for ' + mod.get('name', '')}."},
-                {"heading": "2. Detailed Mechanism & Working", "text": f"[AI-Generated Explanation] Address the question: \"{q_text}\". Break down step-by-step principles, mathematical/structural rules, and boundary cases."},
-                {"heading": "3. Real-World Example & Diagram", "text": f"Diagram Flow: Input / Initial State -> [{topic_hint}] -> Verified Output."},
-                {"heading": "4. Key Exam Conclusion", "text": "Summarize advantages, complexity/limitations, and core takeaway for 10-mark evaluation."},
-            ]
+            answer_blocks.append({"heading": "1. Definition", "text": f"{topic_hint}: {ctx or 'Core concept from ' + mod.get('name', '')}."})
+            answer_blocks.append({"heading": "2. Key Points", "points": [f"Core principle of {topic_hint}.", "Mention one concise exam example or formula."]})
         else:
-            answer_blocks = [
-                {"heading": "Definition", "text": f"{topic_hint}: {ctx or 'Concept from ' + mod.get('name', '')}."},
-                {"heading": "Explanation & Key Points", "text": f"[AI-Generated Exam Answer] Structured 5-mark response for \"{q_text}\". Cover core working, 3-4 bullet points, and one clear example."},
-                {"heading": "Diagram / Formula Hint", "text": f"Draw a neat labeled diagram for {topic_hint} to maximize 5-mark scoring."},
-            ]
+            answer_blocks.append({"heading": "1. Definition & Introduction", "text": f"{topic_hint}: {ctx or 'Concept covered under ' + mod.get('name', '') + ' (' + subj + ').'}"})
+            answer_blocks.append({
+                "heading": "2. Main Explanation",
+                "points": [
+                    f"Primary Principle: Explains the fundamental mechanism behind {topic_hint}.",
+                    "Working Process: Operates through clear step-by-step academic rules.",
+                    "Exam Emphasis: Connect theoretical rules to practical semester problem-solving.",
+                ],
+            })
+            if asks_char:
+                answer_blocks.append({
+                    "heading": "3. Key Points (Characteristics / Advantages / Applications)",
+                    "points": [
+                        "Clarity & Precision: Well-defined structure for reliable execution.",
+                        "Efficiency: Balances resource cost and performance.",
+                        "Modularity: Breaks complex behavior into reusable components.",
+                        "Scalability: Adapts across practical B.Tech problem sizes.",
+                        "Practical Utility: Widely used in core computing and engineering workflows.",
+                    ],
+                })
+            if asks_cmp:
+                answer_blocks.append({
+                    "heading": "Comparison Table",
+                    "table": {
+                        "headers": ["Basis", "First Concept", "Second Concept"],
+                        "rows": [
+                            ["Core Focus", "Primary approach / model", "Alternative approach / model"],
+                            ["Use Case", "Best suited for structured cases", "Best suited for flexible cases"],
+                        ],
+                    },
+                })
+            if asks_algo:
+                answer_blocks.append({
+                    "heading": "Algorithm",
+                    "points": [
+                        "Step 1: Start and read the input parameters.",
+                        f"Step 2: Initialize required structures for {topic_hint}.",
+                        "Step 3: Process elements iteratively/recursively while checking boundary conditions.",
+                        "Step 4: Return or display the verified output and Stop.",
+                    ],
+                })
+            if asks_code:
+                answer_blocks.append({
+                    "heading": f"Program ({coding_lang})",
+                    "code": f"// Connect your Gemini API key in AI Settings for full custom {coding_lang} code for:\n// {q_text[:90]}",
+                    "sampleIo": "Sample Input: Standard valid test case\nSample Output: Verified result",
+                })
+            if not is_2m:
+                answer_blocks.append({"heading": "Diagram", "diagram": f"[Input] ---> ({topic_hint}) ---> [Output]"})
+                answer_blocks.append({"heading": "Conclusion", "text": f"Connect your Google Gemini API key in Profile -> AI Settings for complete textbook-grade 5M/10M answers tailored specifically to {topic_hint}."})
 
         items.append({
-            "number": idx,
+            "number": orig_num,
+            "originalNumber": orig_num,
             "question": q_text,
             "part": q.get("part", "Part A"),
             "marks": marks,
+            "duplicateOf": None,
             "sourceRef": f"{q.get('sourceRef', 'QB')} (p.{q.get('pageNumber', 1)})",
             "answerBlocks": answer_blocks,
         })
@@ -826,6 +961,7 @@ Return ONLY valid JSON:
   ],
   "questions": [
     {{
+      "originalNumber": "Q1",
       "question": "Original question wording",
       "part": "Part A" | "Part B" | "Part C",
       "marks": "2M" | "5M" | "10M",
@@ -834,7 +970,8 @@ Return ONLY valid JSON:
       "topicName": "Topic Name",
       "sourceRef": "filename",
       "pageNumber": 1,
-      "frequency": 1
+      "frequency": 1,
+      "duplicateOf": null
     }}
   ],
   "notice": "Summary of what was extracted"
@@ -875,15 +1012,17 @@ def handle_generate_content(payload):
 
     if activity == "qa":
         fallback_fn = build_fallback_qa
-        prompt_spec = f"""Generate marks-oriented university exam answers strictly for:
-Subject: {subj}
-Module: {mod.get('name')}
-Category: {payload.get('category', 'All Parts')}
-Answer Detail: {payload.get('detailLevel', 'Standard exam answer')}
-2M = short & precise; 5M = definition + explanation + points + example; 10M = detailed headings + examples + ASCII diagram + conclusion.
-Use ONLY these extracted QB questions: {json.dumps(questions[:25])}
-Module Syllabus Context: {json.dumps(mod.get('topics', [])[:20])}
-Return ONLY valid JSON: {{"activity":"qa","subjectName":"{subj}","moduleName":"{mod.get('name')}","category":"{payload.get('category')}","detailLevel":"{payload.get('detailLevel')}","items":[{{"number":1,"question":"original wording","part":"Part A","marks":"5M","sourceRef":"ref","answerBlocks":[{{"heading":"Definition","text":"..."}},{{"heading":"Explanation","text":"..."}}]}}]}}"""
+        prompt_spec = f"""Generate accurate, exam-oriented B.Tech answers strictly for:
+Subject: {subj} | Module: {mod.get('name')} | Category: {payload.get('category', 'All Parts')} | Programming Language (if code needed without language specified): {payload.get('codingLanguage', 'C')}
+Rules:
+1. Simple, clear academic B.Tech English. Never use long unbroken paragraphs—use numbered headings, subheadings, numbered points with crisp explanations, comparison tables, and clean ASCII diagrams where relevant.
+2. Marks depth: 2M = short direct definition + key points; 5M = primary format (~3/4 A4 page, ~1.5 handwritten pages depth with clear headings); 10M = comprehensive headings, examples, diagram, complexity/conclusion.
+3. For Characteristics, Advantages, Disadvantages, Applications: provide at least 5 meaningful distinct points if supported by topic.
+4. Algorithms/Coding: If only algorithm requested -> Input/Output + numbered algorithm (no unrequested code). If program/code requested -> Algorithm + beginner-friendly complete code + Sample Input/Output + Time/Space complexity. If pure theory -> no forced code.
+5. Duplicates: Preserve every originalNumber; if a question has "duplicateOf" pointing to an earlier question number in this module with the same academic requirement, answer ONLY with "Refer to <duplicateOf> - Same answer." (or add extra requirement note if partially different).
+Questions: {json.dumps(questions[:25])}
+Module Context: {json.dumps(mod.get('topics', [])[:20])}
+Return ONLY valid JSON: {{"activity":"qa","subjectName":"{subj}","moduleName":"{mod.get('name')}","category":"{payload.get('category')}","detailLevel":"{payload.get('detailLevel')}","items":[{{"number":"Q1","originalNumber":"Q1","question":"original wording","part":"Part B","marks":"5M","duplicateOf":null,"sourceRef":"ref","answerBlocks":[{{"heading":"1. Definition","text":"..."}},{{"heading":"2. Characteristics","points":["Point 1: ...","Point 2: ..."]}},{{"heading":"Comparison Table","table":{{"headers":["Basis","A","B"],"rows":[["x","y","z"]]}}}},{{"heading":"Algorithm","points":["Step 1: ..."]}},{{"heading":"Program","code":"...","sampleIo":"Input: ...\nOutput: ..."}}],"validation":{{"passed":true,"notes":[]}}}}]}}"""
     elif activity == "topics":
         fallback_fn = build_fallback_topics
         prompt_spec = f"""Generate structured university topic explanations strictly for:

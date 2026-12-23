@@ -283,7 +283,7 @@ window.StudySpace.ViewsAcademic = (() => {
 
     const runAnalysisAndShowReview = async (sources, newlyCreatedMaterials) => {
       setStatus("Analyzing document structure, module boundaries, topics, and questions...");
-      const analysis = await extractMaterialsViaBackend({ sources });
+      const analysis = await extractMaterialsViaBackend({ sources, uid: ctx.profile.uid });
 
       // Persist newly uploaded materials cleanly
       if (newlyCreatedMaterials.length) {
@@ -484,15 +484,46 @@ window.StudySpace.ViewsAcademic = (() => {
     }));
     const questions = analysis.questions || [];
     const dupFiles = analysis.duplicateFiles || [];
+    const summary = analysis.analysisSummary || {
+      totalModules: modules.length,
+      totalQuestions: questions.length,
+      marksDistribution: questions.reduce((acc, q) => {
+        const mk = q.marks || "5M";
+        acc[mk] = (acc[mk] || 0) + 1;
+        return acc;
+      }, {}),
+      similarQuestionsCount: questions.filter((q) => Boolean(q.duplicateOf)).length
+    };
+    const marksDistLabel = Object.entries(summary.marksDistribution || {})
+      .map(([k, v]) => `${k}: ${v}`)
+      .join(" • ") || "None";
 
     const drawReview = () => {
       openModal(`
         <div class="modal-header">
           <div>
-            <h3>Academic Material Analysis Review</h3>
-            <p style="font-size: 0.82rem; color: var(--text-secondary);">Verify detected subject, module boundaries, topics &amp; Question Bank items before saving.</p>
+            <h3>Question Bank &amp; Material Analysis</h3>
           </div>
           <button type="button" class="icon-btn" id="arClose">✕</button>
+        </div>
+
+        <div class="sv-analysis-summary-grid">
+          <div class="sv-summary-stat">
+            <span>Total Modules</span>
+            <strong>${modules.length}</strong>
+          </div>
+          <div class="sv-summary-stat">
+            <span>Total Questions</span>
+            <strong>${questions.length}</strong>
+          </div>
+          <div class="sv-summary-stat">
+            <span>Marks Distribution</span>
+            <strong style="font-size: 0.85rem;">${esc(marksDistLabel)}</strong>
+          </div>
+          <div class="sv-summary-stat">
+            <span>Similar Questions</span>
+            <strong>${summary.similarQuestionsCount || 0}</strong>
+          </div>
         </div>
 
         ${
@@ -502,7 +533,7 @@ window.StudySpace.ViewsAcademic = (() => {
         }
         ${
           analysis.notice
-            ? `<div style="font-size: 0.82rem; color: var(--blue-accent); background: var(--blue-bg); border: 1px solid var(--blue-mid); padding: 9px 12px; border-radius: 9px; margin-bottom: 12px;">${esc(analysis.notice)}</div>`
+            ? `<div style="font-size: 0.82rem; color: #7c4a21; background: #faf4ec; border: 1px solid #e4d2be; padding: 9px 12px; border-radius: 9px; margin-bottom: 12px;">${esc(analysis.notice)}</div>`
             : ""
         }
 
@@ -674,26 +705,33 @@ window.StudySpace.ViewsAcademic = (() => {
             }
           }
 
-          // Merge extracted questions with deduplication
-          const existingFp = new Set((s.questions || []).map((q) => normalizeQuestionFp(q.question)));
+          // Preserve original question numbering and duplicate references in module
+          const existingExact = new Set(
+            (s.questions || [])
+              .filter((eq) => eq.subjectId === targetSub.id)
+              .map((eq) => `${eq.moduleId}:${String(eq.question || "").trim().toLowerCase()}`)
+          );
           for (const q of questions) {
-            const fp = normalizeQuestionFp(q.question);
-            if (!fp || existingFp.has(fp)) continue;
-            existingFp.add(fp);
             const matchedModId = modIdByNum.get(String(q.moduleNumber || "")) || targetSub.modules[0]?.id || "";
+            const exactKey = `${matchedModId}:${String(q.question || "").trim().toLowerCase()}`;
+            if (!q.question || existingExact.has(exactKey)) continue;
+            existingExact.add(exactKey);
             s.questions.push({
               id: uid("q"),
               subjectId: targetSub.id,
               moduleId: matchedModId,
               moduleNumber: q.moduleNumber || "",
               moduleName: q.moduleName || "",
+              originalNumber: q.originalNumber || "",
+              duplicateOf: q.duplicateOf || null,
               topicName: q.topicName || "",
               question: q.question,
               part: q.part || "Part B",
               marks: q.marks || "5M",
               sourceRef: q.sourceRef || "",
               pageNumber: q.pageNumber || null,
-              frequency: q.frequency || 1
+              frequency: q.frequency || 1,
+              answerResult: null
             });
           }
           savedSubjectRef = targetSub;

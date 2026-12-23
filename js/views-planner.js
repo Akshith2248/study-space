@@ -12,7 +12,171 @@ window.StudySpace.ViewsPlanner = (() => {
     uid,
     updateStudentProfile
   } = window.StudySpace.Data;
-  const { checkBackendHealth } = window.StudySpace.AiService;
+  const { checkBackendHealth, testGeminiConnection } = window.StudySpace.AiService;
+  const KeyVault = window.StudySpace.KeyVault;
+
+  function renderAiSettingsFormHtml(profile, esc) {
+    const meta = KeyVault ? KeyVault.getKeyMeta(profile?.uid) : { hasKey: false, model: "gemini-3.8-flash", status: "not_configured" };
+    const models = KeyVault ? KeyVault.SUPPORTED_GEMINI_MODELS : [{ id: "gemini-3.8-flash", label: "Gemini 3.8 Flash" }];
+    const statusLabel =
+      meta.status === "connected"
+        ? `Connected (${meta.model})`
+        : meta.status === "error"
+        ? "Connection Failed"
+        : meta.hasKey
+        ? "Saved (Not Tested)"
+        : "Not Configured";
+    const statusClass =
+      meta.status === "connected" ? "badge-green" : meta.status === "error" ? "badge-high" : "badge-neutral";
+
+    return `
+      <div class="card-header" style="margin-bottom: 12px;">
+        <div>
+          <h3 class="card-title">AI Settings (BYOK – Google Gemini)</h3>
+        </div>
+        <span class="badge ${statusClass}" id="aiStatusBadge">${esc(statusLabel)}</span>
+      </div>
+
+      <form id="aiByokForm">
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="aiProviderDisp">AI Provider</label>
+            <input type="text" id="aiProviderDisp" class="input-control" value="Google Gemini" readonly />
+          </div>
+          <div class="form-group">
+            <label for="aiModelSel">Gemini Model</label>
+            <select id="aiModelSel" class="select-control">
+              ${models
+                .map((m) => `<option value="${esc(m.id)}" ${meta.model === m.id ? "selected" : ""}>${esc(m.label)}</option>`)
+                .join("")}
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="aiKeyInput">Google Gemini API Key ${meta.hasKey ? `(Saved: ${esc(meta.maskedKey)})` : ""}</label>
+          <div style="display: flex; gap: 8px;">
+            <input type="password" id="aiKeyInput" class="input-control" autocomplete="off" placeholder="${meta.hasKey ? "Enter new key to change..." : "AIza..."}" />
+            <button type="button" class="btn btn-secondary btn-sm" id="aiToggleVisBtn">Show</button>
+          </div>
+        </div>
+
+        <div style="font-size: 0.78rem; color: var(--text-secondary); background: var(--bg-subtle); border: 1px solid var(--border-light); padding: 9px 12px; border-radius: 10px; margin-bottom: 12px; line-height: 1.45;">
+          <strong>Security &amp; Usage:</strong> Encrypted locally in your browser (AES-GCM), never saved in Firestore or GitHub, and never placed in URLs. Generating answers uses your personal Google AI Studio quota; monitor billing/limits in Google AI Studio.
+        </div>
+
+        <div id="aiTestResultBox" style="display: none; font-size: 0.82rem; margin-bottom: 10px; padding: 8px 10px; border-radius: 8px;"></div>
+
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button type="submit" class="btn btn-primary btn-sm" id="aiSaveKeyBtn">${meta.hasKey ? "Change / Save Key" : "Save API Key"}</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="aiTestConnBtn">Test Connection</button>
+          ${meta.hasKey ? `<button type="button" class="btn btn-danger btn-sm" id="aiRemoveKeyBtn">Remove API Key</button>` : ""}
+        </div>
+      </form>
+    `;
+  }
+
+  function wireAiSettingsHandlers(profile, showToast, onChanged) {
+    const uidVal = profile?.uid;
+    const keyInp = document.getElementById("aiKeyInput");
+    const modelSel = document.getElementById("aiModelSel");
+    const toggleBtn = document.getElementById("aiToggleVisBtn");
+    const testBtn = document.getElementById("aiTestConnBtn");
+    const removeBtn = document.getElementById("aiRemoveKeyBtn");
+    const resBox = document.getElementById("aiTestResultBox");
+    const badge = document.getElementById("aiStatusBadge");
+
+    if (toggleBtn && keyInp) {
+      toggleBtn.onclick = () => {
+        const show = keyInp.type === "password";
+        keyInp.type = show ? "text" : "password";
+        toggleBtn.textContent = show ? "Hide" : "Show";
+      };
+    }
+
+    if (modelSel && KeyVault) {
+      modelSel.onchange = () => {
+        KeyVault.updateKeyMetadata(uidVal, { model: modelSel.value });
+        if (typeof onChanged === "function") onChanged();
+      };
+    }
+
+    document.getElementById("aiByokForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!KeyVault) return;
+      const rawKey = keyInp.value.trim();
+      const model = modelSel.value;
+      if (!rawKey) {
+        KeyVault.updateKeyMetadata(uidVal, { model });
+        showToast("Gemini model preference updated.");
+        if (typeof onChanged === "function") onChanged();
+        return;
+      }
+      try {
+        await KeyVault.saveGeminiKey(uidVal, rawKey, model);
+        keyInp.value = "";
+        showToast("API key encrypted and saved locally!");
+        if (typeof onChanged === "function") onChanged();
+      } catch (err) {
+        showToast(err.message || "Could not save key.", "warning");
+      }
+    });
+
+    if (testBtn) {
+      testBtn.onclick = async () => {
+        testBtn.disabled = true;
+        testBtn.textContent = "Testing...";
+        const typedKey = keyInp.value.trim();
+        const model = modelSel.value;
+        const result = await testGeminiConnection(uidVal, typedKey || undefined, model);
+        testBtn.disabled = false;
+        testBtn.textContent = "Test Connection";
+
+        if (resBox) {
+          resBox.style.display = "block";
+          resBox.style.backgroundColor = result.ok ? "var(--green-bg)" : "var(--red-bg)";
+          resBox.style.color = result.ok ? "var(--green-accent)" : "var(--red-accent)";
+          resBox.style.border = `1px solid ${result.ok ? "var(--green-mid)" : "var(--red-mid)"}`;
+          resBox.textContent = result.message;
+        }
+        if (badge) {
+          badge.className = `badge ${result.ok ? "badge-green" : "badge-high"}`;
+          badge.textContent = result.ok ? `Connected (${model})` : "Connection Failed";
+        }
+        showToast(result.message, result.ok ? "success" : "warning");
+        if (typeof onChanged === "function") onChanged();
+      };
+    }
+
+    if (removeBtn && KeyVault) {
+      removeBtn.onclick = async () => {
+        await KeyVault.removeGeminiKey(uidVal);
+        showToast("API key removed from local encrypted storage.", "warning");
+        if (typeof onChanged === "function") onChanged();
+      };
+    }
+  }
+
+  function openAiSettingsModal(ctx, onDone) {
+    const { profile, openModal, closeModal, showToast, esc } = ctx;
+    const renderInsideModal = () => {
+      openModal(`
+        <div class="modal-header">
+          <h3>Google Gemini API Settings</h3>
+          <button type="button" class="icon-btn" id="aiModalClose">✕</button>
+        </div>
+        <div>${renderAiSettingsFormHtml(profile, esc)}</div>
+      `);
+      document.getElementById("aiModalClose").onclick = () => {
+        closeModal();
+        if (typeof onDone === "function") onDone();
+      };
+      wireAiSettingsHandlers(profile, showToast, () => {
+        renderInsideModal();
+      });
+    };
+    renderInsideModal();
+  }
 
   let activeNotesTab = "notes";
 
@@ -283,6 +447,10 @@ window.StudySpace.ViewsPlanner = (() => {
         </div>
       </section>
 
+      <section class="card" style="margin-bottom: 18px;" id="aiSettingsCard">
+        ${renderAiSettingsFormHtml(profile, esc)}
+      </section>
+
       <section class="card">
         <div class="card-header">
           <h3 class="card-title">Firebase Configuration (Optional)</h3>
@@ -348,6 +516,10 @@ window.StudySpace.ViewsPlanner = (() => {
       setTimeout(() => (window.location.href = "login.html"), 800);
     };
 
+    wireAiSettingsHandlers(profile, showToast, () => {
+      renderSettingsView(root, ctx);
+    });
+
     document.getElementById("resetFbBtn").onclick = () => {
       localStorage.removeItem("studyspace_firebase_config");
       showToast("Switched to Local Mode.", "info");
@@ -357,6 +529,7 @@ window.StudySpace.ViewsPlanner = (() => {
 
   return {
     renderNotesView,
-    renderSettingsView
+    renderSettingsView,
+    openAiSettingsModal
   };
 })();

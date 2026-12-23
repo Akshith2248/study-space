@@ -128,27 +128,52 @@ window.StudySpace.PdfGenerator = (() => {
     let body = "";
 
     if (act === "qa") {
+      const renderQaAnswerBlocksHtml = (blocks = []) =>
+        blocks
+          .map((b) => {
+            const parts = [];
+            if (b.heading) {
+              parts.push(`<div class="preview-subheading">${esc(b.heading)}:</div>`);
+            }
+            if (b.text) {
+              parts.push(`<div style="margin-top: 2px;">${esc(b.text)}</div>`);
+            }
+            if (Array.isArray(b.points) && b.points.length) {
+              parts.push(`<ol class="preview-ol">${b.points.map((pt) => `<li>${esc(pt)}</li>`).join("")}</ol>`);
+            }
+            if (b.table && Array.isArray(b.table.headers) && Array.isArray(b.table.rows)) {
+              parts.push(`<div class="preview-table-wrap"><table class="preview-table"><thead><tr>${b.table.headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${b.table.rows.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+            }
+            if (b.code) {
+              parts.push(`<div class="preview-diagram-box"><div class="preview-diagram-label">Code</div><pre>${esc(b.code)}</pre>${b.sampleIo ? `<div style="margin-top:6px;font-size:0.78rem;color:#334155;"><strong>Sample I/O:</strong><pre>${esc(b.sampleIo)}</pre></div>` : ""}</div>`);
+            }
+            if (b.diagram) {
+              parts.push(renderDiagramBoxHtml(b.diagram, esc));
+            }
+            return `<div class="preview-subblock">${parts.join("")}</div>`;
+          })
+          .join("");
+
       const items = docData.items || [];
       body = items.length
         ? items
-            .map(
-              (item, idx) => `
+            .map((item, idx) => {
+              const qLabel = String(item.originalNumber || item.number || idx + 1);
+              const displayQNum = /^Q/i.test(qLabel) ? qLabel : `Q${qLabel}`;
+              return `
           <div class="preview-block">
             <div class="preview-q-head">
-              <div class="preview-q-title"><strong>Q${esc(item.number || idx + 1)}.</strong> ${esc(item.question)}</div>
+              <div class="preview-q-title"><strong>${esc(displayQNum)}.</strong> ${esc(item.question)}</div>
               <div class="preview-badges">
+                ${item.duplicateOf ? `<span class="badge badge-medium">Same as ${esc(item.duplicateOf)}</span>` : ""}
                 <span class="badge badge-purple">${esc(item.part || "Part B")}</span>
                 <span class="badge badge-blue">${esc(item.marks || "5M")}</span>
               </div>
             </div>
             ${item.sourceRef ? `<div class="preview-source-ref">Source: ${esc(item.sourceRef)}</div>` : ""}
-            <div class="preview-answer-body">
-              ${(item.answerBlocks || [])
-                .map((b) => `<div class="preview-subblock"><span class="preview-subheading">${esc(b.heading)}:</span> ${esc(b.text)}</div>`)
-                .join("")}
-            </div>
-          </div>`
-            )
+            <div class="preview-answer-body">${renderQaAnswerBlocksHtml(item.answerBlocks)}</div>
+          </div>`;
+            })
             .join("")
         : `<p class="preview-empty">No matching questions were found for this filter.</p>`;
     } else if (act === "topics") {
@@ -423,30 +448,61 @@ window.StudySpace.PdfGenerator = (() => {
 
     const act = docData.activity;
 
-    if (act === "qa") {
-      (docData.items || []).forEach((item, idx) => {
+    const renderQaItemsIntoPdf = (itemsList = []) => {
+      itemsList.forEach((item, idx) => {
         ensureSpace(22);
+        const qLabel = String(item.originalNumber || item.number || idx + 1);
+        const displayQNum = /^Q/i.test(qLabel) ? qLabel : `Q${qLabel}`;
         pdf.setFillColor(248, 250, 252);
         pdf.setDrawColor(226, 232, 240);
         pdf.roundedRect(margin, y, maxWidth, 8, 2, 2, "FD");
         pdf.setFont("helvetica", "bold");
         pdf.setFontSize(10);
         pdf.setTextColor(15, 23, 42);
-        pdf.text(`Question ${item.number || idx + 1}`, margin + 3, y + 5.5);
+        pdf.text(safeAscii(displayQNum), margin + 3, y + 5.5);
         pdf.setTextColor(37, 99, 235);
         pdf.text(safeAscii(`${item.part || "Part B"}  |  ${item.marks || "5M"}`), pageWidth - margin - 3, y + 5.5, { align: "right" });
         y += 11;
 
         writeWrapped(item.question, 10.5, [15, 23, 42], 0, true);
         if (item.sourceRef) {
-          writeWrapped(`Source: ${item.sourceRef}`, 8.5, [100, 116, 139], 0, false, 4.2);
+          writeWrapped(`Source: ${item.sourceRef}`, 8.3, [100, 116, 139], 0, false, 4.1);
         }
         (item.answerBlocks || []).forEach((b) => {
-          writeWrapped(`${b.heading}:`, 9.8, [124, 58, 237], 2, true, 4.6);
-          writeWrapped(b.text, 9.6, [51, 65, 85], 4, false, 4.5);
+          if (b.heading) writeWrapped(`${b.heading}:`, 9.8, [124, 58, 237], 2, true, 4.6);
+          if (b.text) writeWrapped(b.text, 9.5, [51, 65, 85], 4, false, 4.5);
+          if (Array.isArray(b.points) && b.points.length) {
+            b.points.forEach((pt, pi) => writeWrapped(`${pi + 1}. ${pt}`, 9.4, [51, 65, 85], 6, false, 4.4));
+          }
+          if (b.table && Array.isArray(b.table.headers) && Array.isArray(b.table.rows)) {
+            drawSimpleTable(b.table.headers, b.table.rows);
+          }
+          if (b.code) {
+            drawDiagramBox(`PROGRAM / CODE:\n${b.code}${b.sampleIo ? `\n\nSAMPLE I/O:\n${b.sampleIo}` : ""}`);
+          }
+          if (b.diagram) {
+            drawDiagramBox(b.diagram);
+          }
         });
         y += 4;
       });
+    };
+
+    if (act === "qa") {
+      if (Array.isArray(docData.moduleSections) && docData.moduleSections.length > 0) {
+        docData.moduleSections.forEach((sec, sIdx) => {
+          if (sIdx > 0) {
+            pdf.addPage();
+            addRunningHeader();
+            y = 20;
+          }
+          writeWrapped(sec.moduleName || `Module ${sIdx + 1}`, 13, [37, 99, 235], 0, true, 6);
+          y += 2;
+          renderQaItemsIntoPdf(sec.items || []);
+        });
+      } else {
+        renderQaItemsIntoPdf(docData.items || []);
+      }
     } else if (act === "topics") {
       (docData.topics || []).forEach((t, idx) => {
         ensureSpace(24);
@@ -612,10 +668,22 @@ window.StudySpace.PdfGenerator = (() => {
     });
   }
 
+  function generateCompleteSubjectQaPdf({ subjectName, subjectCode, moduleSections }) {
+    return generateAcademicPdf({
+      activity: "qa",
+      subjectName,
+      subjectCode,
+      moduleName: "Complete Question Bank Answers (All Modules)",
+      category: "Complete Subject PDF",
+      moduleSections
+    });
+  }
+
   return {
     verifyDocumentQuality,
     renderAcademicPreviewHtml,
     generateAcademicPdf,
+    generateCompleteSubjectQaPdf,
     downloadRevisionPdf
   };
 })();

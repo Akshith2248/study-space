@@ -238,6 +238,10 @@
       if (e.target.id === "modalBackdrop") closeModal();
     });
 
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeModal();
+    });
+
     window.addEventListener("hashchange", renderRoute);
   }
 

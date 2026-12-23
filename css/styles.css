@@ -427,6 +427,11 @@ button {
   height: 16px;
 }
 
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .btn-primary {
   background-color: var(--purple-accent);
   color: #ffffff;
@@ -954,8 +959,8 @@ button {
 }
 
 .tab-btn.active {
-  background-color: #ffffff;
-  color: var(--purple-accent);
+  background-color: #ead6be;
+  color: #1a1613;
   box-shadow: var(--shadow-sm);
 }
 
@@ -1103,16 +1108,19 @@ button {
   position: fixed;
   bottom: 20px;
   right: 20px;
-  z-index: 80;
+  z-index: 140;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
 .toast {
-  background-color: #ffffff;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  background-color: #fffefb;
   color: var(--text-primary);
-  border: 1px solid var(--border-light);
+  border: 1px solid #e7ddd0;
   border-left: 4px solid var(--green-accent);
   border-radius: 12px;
   padding: 11px 16px;
@@ -1121,6 +1129,17 @@ button {
   font-weight: 600;
   min-width: 240px;
 }
+
+.toast-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--green-accent);
+  flex-shrink: 0;
+}
+
+.toast.info .toast-dot { background-color: var(--blue-accent); }
+.toast.warning .toast-dot { background-color: var(--red-accent); }
 
 .toast.info {
   border-left-color: var(--blue-accent);
@@ -2426,4 +2445,174 @@ body,
     padding: 16px;
     border-radius: 20px;
   }
+}
+
+
+/* ==========================================================================
+   Smart Question Bank Analysis Summary & Module Q&A Workspace
+   ========================================================================== */
+
+.sv-analysis-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.sv-summary-stat {
+  background-color: #faf4ec;
+  border: 1px solid #e7ddd0;
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sv-summary-stat span {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #6b6158;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.sv-summary-stat strong {
+  font-size: 1.08rem;
+  font-weight: 800;
+  color: #1a1613;
+}
+
+.sv-progress-wrap {
+  background-color: #faf4ec;
+  border: 1px solid #e7ddd0;
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+}
+
+.sv-qa-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sv-qa-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  background-color: #ffffff;
+  border: 1px solid #e7ddd0;
+  border-radius: 13px;
+  padding: 13px 15px;
+  transition: border-color 0.16s ease;
+}
+
+.sv-qa-row:hover {
+  border-color: #d6b894;
+}
+
+.sv-qa-check {
+  padding-top: 3px;
+  cursor: pointer;
+}
+
+.sv-qa-check input {
+  width: 16px;
+  height: 16px;
+  accent-color: #7c4a21;
+  cursor: pointer;
+}
+
+.sv-qa-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.sv-qa-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 5px;
+  font-size: 0.85rem;
+}
+
+.sv-qa-text {
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: #1a1613;
+  line-height: 1.48;
+}
+
+.sv-qa-actions {
+  flex-shrink: 0;
+}
+
+@media (max-width: 720px) {
+  .sv-analysis-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sv-qa-row {
+    flex-direction: column;
+  }
+}
+
+
+/* ==========================================================================
+   Fixed Modal Backdrop, Modal Card, Upload Dropzone & Card Subtitles
+   ========================================================================== */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background-color: rgba(26, 22, 19, 0.48);
+  backdrop-filter: blur(4px);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+
+.modal-backdrop.show {
+  display: flex;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 580px;
+  background-color: #fffefb;
+  border-radius: 18px;
+  padding: 24px;
+  border: 1px solid #e7ddd0;
+  box-shadow: 0 24px 60px rgba(26, 22, 19, 0.24);
+  max-height: 90vh;
+  overflow-y: auto;
+  color: #1a1613;
+}
+
+.modal-card.modal-card-wide {
+  max-width: 740px;
+  width: 95%;
+}
+
+.upload-dropzone {
+  border: 1.5px dashed #d6b894;
+  border-radius: 14px;
+  background-color: #faf4ec;
+  padding: 18px;
+}
+
+.card-subtitle {
+  display: block;
+  font-size: 0.82rem;
+  color: #6b6158;
+  margin-top: 2px;
+}
+
+.preview-empty {
+  font-size: 0.88rem;
+  color: #6b6158;
+  padding: 12px 0;
 }
