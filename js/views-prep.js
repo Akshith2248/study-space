@@ -1,7 +1,12 @@
 /**
  * SemesterVerse – Guided Module-Wise Academic Preparation Workflows
- * Priority Focus: Smart Question Bank Analysis & AI Answer Generation (qa)
- * Also supports: topics, revision, important (strictly single-module isolated).
+ * Priority Focus: Smart Question Bank Analysis & Real Gemini Answer Generation (qa)
+ * Enforces:
+ *  - No placeholder/fake answers (every Q&A answer comes from a real validated Gemini call or same-module duplicate ref).
+ *  - Incomplete ("Needs Review") questions are blocked from generation until verified/edited by the student.
+ *  - Individual question-level Gemini requests with controlled spacing, live 5-state status badges,
+ *    skip-already-generated optimization, and retry-failed-only controls.
+ *  - Single Complete Module PDF (and Complete Subject PDF) assembly.
  */
 
 window.StudySpace = window.StudySpace || {};
@@ -9,8 +14,9 @@ window.StudySpace = window.StudySpace || {};
 window.StudySpace.ViewsPrep = (() => {
   const { buildGeneratedPdfRecord, getSubjectStats } = window.StudySpace.Data;
   const {
+    assessQuestionCompleteness,
     generateAcademicContentViaBackend,
-    generateQaQuestionsBatch,
+    generateSingleQaQuestionWithByok,
     validateQaAnswer
   } = window.StudySpace.AiService;
   const {
@@ -35,9 +41,10 @@ window.StudySpace.ViewsPrep = (() => {
     qaDetail: "Detailed explanation",
     codingLanguage: "C",
     selectedQIds: new Set(),
+    generatingQIds: new Set(),
     failedQIds: new Set(),
     failedMessages: {},
-    batchProgress: null, // { done, total, currentLabel }
+    batchProgress: null,
     topicChoice: "ALL",
     topicDepth: "Medium",
     revisionDepth: "Standard Revision",
@@ -51,6 +58,7 @@ window.StudySpace.ViewsPrep = (() => {
       workflowState.subjectId = preSubjectId || null;
       workflowState.moduleId = preModuleId || null;
       workflowState.selectedQIds = new Set();
+      workflowState.generatingQIds = new Set();
       workflowState.failedQIds = new Set();
       workflowState.failedMessages = {};
       workflowState.batchProgress = null;
@@ -62,12 +70,14 @@ window.StudySpace.ViewsPrep = (() => {
         workflowState.subjectId = preSubjectId;
         workflowState.moduleId = preModuleId || null;
         workflowState.selectedQIds = new Set();
+        workflowState.generatingQIds = new Set();
         workflowState.failedQIds = new Set();
         workflowState.generatedDoc = null;
       }
       if (preModuleId && workflowState.moduleId !== preModuleId) {
         workflowState.moduleId = preModuleId;
         workflowState.selectedQIds = new Set();
+        workflowState.generatingQIds = new Set();
         workflowState.failedQIds = new Set();
         workflowState.generatedDoc = null;
       }
@@ -142,7 +152,6 @@ window.StudySpace.ViewsPrep = (() => {
               <button type="button" class="btn btn-primary" id="emptyPrepAnalyzeBtn">Upload Question Bank</button>
             </div>`
           : `
-            <!-- STEP 1: SUBJECT SELECTION -->
             <section class="card" style="margin-bottom: 18px;">
               <div class="card-header">
                 <h3 class="card-title">Step 1: Select Subject</h3>
@@ -165,14 +174,11 @@ window.StudySpace.ViewsPrep = (() => {
               </div>
             </section>
 
-            <!-- STEP 2: STRICT SINGLE MODULE SELECTION -->
             ${
               selectedSubject
                 ? `<section class="card" style="margin-bottom: 18px;">
                     <div class="card-header">
-                      <div>
-                        <h3 class="card-title">Step 2: Select Module</h3>
-                      </div>
+                      <h3 class="card-title">Step 2: Select Module</h3>
                       <span class="badge badge-blue">${modules.length} Module(s)</span>
                     </div>
                     ${
@@ -189,7 +195,7 @@ window.StudySpace.ViewsPrep = (() => {
                                 return `
                                   <button type="button" class="sv-choice-card ${active ? "selected" : ""}" data-pick-mod="${esc(m.id)}">
                                     <div class="sv-choice-title">${esc(m.name)}</div>
-                                    <div class="sv-choice-meta">${mQs.length} Questions${doneQs ? ` • ${doneQs} Answered` : ""} • ${(m.topics || []).length} Topics</div>
+                                    <div class="sv-choice-meta">${mQs.length} Questions${doneQs ? ` • ${doneQs} Generated` : ""} • ${(m.topics || []).length} Topics</div>
                                   </button>
                                 `;
                               })
@@ -200,14 +206,12 @@ window.StudySpace.ViewsPrep = (() => {
                 : ""
             }
 
-            <!-- STEP 3: ACTIVITY-SPECIFIC WORKSPACE -->
             ${
               selectedSubject && selectedModule
                 ? renderActivitySettingsCard(safeActivity, selectedSubject, selectedModule, state, esc)
                 : ""
             }
 
-            <!-- STEP 4: PREVIEW & PDF DOWNLOAD -->
             ${
               workflowState.generatedDoc
                 ? renderPreviewSection(workflowState.generatedDoc, selectedSubject, esc)
@@ -217,7 +221,6 @@ window.StudySpace.ViewsPrep = (() => {
       }
     `;
 
-    // Wire Navigation & Upload triggers
     document.getElementById("prepBackHome")?.addEventListener("click", () => navigate("home"));
     document.getElementById("prepSwitchHomeBtn")?.addEventListener("click", () => navigate("home"));
     document.getElementById("prepAiSettingsBtn")?.addEventListener("click", () => {
@@ -240,7 +243,6 @@ window.StudySpace.ViewsPrep = (() => {
     document.getElementById("prepUploadMaterialBtn")?.addEventListener("click", openMaterialFlow);
     document.getElementById("emptyPrepAnalyzeBtn")?.addEventListener("click", openMaterialFlow);
 
-    // Wire Subject cards
     root.querySelectorAll("[data-pick-subj]").forEach((btn) => {
       btn.addEventListener("click", () => {
         workflowState.subjectId = btn.dataset.pickSubj;
@@ -253,7 +255,6 @@ window.StudySpace.ViewsPrep = (() => {
       });
     });
 
-    // Wire Single Module cards
     root.querySelectorAll("[data-pick-mod]").forEach((btn) => {
       btn.addEventListener("click", () => {
         workflowState.moduleId = btn.dataset.pickMod;
@@ -287,7 +288,7 @@ window.StudySpace.ViewsPrep = (() => {
         await mutateState((s) => {
           s.generatedPdfs = [record, ...(s.generatedPdfs || [])].slice(0, 30);
         });
-        showToast("A4 PDF downloaded & saved to My PDFs!");
+        showToast("Complete A4 PDF downloaded & saved to My PDFs!");
       });
 
       document.getElementById("downloadFullSubjectQaBtn")?.addEventListener("click", () => {
@@ -313,7 +314,7 @@ window.StudySpace.ViewsPrep = (() => {
           subjectCode: selectedSubject.code || "",
           moduleSections
         });
-        showToast(`Complete Q&A PDF exported (${moduleSections.length} module(s))!`);
+        showToast(`Complete Subject Q&A PDF exported (${moduleSections.length} module(s))!`);
       });
     }
   }
@@ -348,6 +349,7 @@ window.StudySpace.ViewsPrep = (() => {
       );
       const answeredCount = filteredQs.filter((q) => Boolean(q.answerResult)).length;
       const failedCount = filteredQs.filter((q) => workflowState.failedQIds.has(q.id)).length;
+      const reviewCount = filteredQs.filter((q) => Boolean(q.needsReview)).length;
       const selectedCount = filteredQs.filter((q) => workflowState.selectedQIds.has(q.id)).length;
       const bp = workflowState.batchProgress;
       const bpPct = bp && bp.total ? Math.round((bp.done / bp.total) * 100) : 0;
@@ -358,7 +360,10 @@ window.StudySpace.ViewsPrep = (() => {
             <div>
               <h3 class="card-title">Step 3: ${esc(mod.name)} — Questions (${filteredQs.length})</h3>
             </div>
-            <span class="badge badge-green">${answeredCount} / ${filteredQs.length} Answered</span>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+              ${reviewCount ? `<span class="badge badge-medium">${reviewCount} Needs Review</span>` : ""}
+              <span class="badge badge-green">${answeredCount} / ${filteredQs.length} Generated</span>
+            </div>
           </div>
 
           <div class="form-grid" style="grid-template-columns: repeat(3, minmax(0, 1fr));">
@@ -421,7 +426,7 @@ window.StudySpace.ViewsPrep = (() => {
                   }
                   ${
                     answeredCount > 0
-                      ? `<button type="button" class="btn btn-secondary" id="qaPreviewModuleBtn">Preview Module PDF (${answeredCount})</button>`
+                      ? `<button type="button" class="btn btn-secondary" id="qaPreviewModuleBtn">Preview Complete Module PDF (${answeredCount})</button>`
                       : ""
                   }
                 </div>
@@ -431,9 +436,16 @@ window.StudySpace.ViewsPrep = (() => {
                     .map((q, idx) => {
                       const qNum = q.originalNumber || `Q${idx + 1}`;
                       const isDone = Boolean(q.answerResult);
+                      const isGenNow = workflowState.generatingQIds.has(q.id);
                       const isFail = workflowState.failedQIds.has(q.id);
+                      const needsRev = Boolean(q.needsReview);
                       const val = q.answerResult?.validation;
-                      const statusBadge = isFail
+
+                      const statusBadge = isGenNow
+                        ? `<span class="badge badge-blue">Generating...</span>`
+                        : needsRev
+                        ? `<span class="badge badge-medium">Needs Review</span>`
+                        : isFail
                         ? `<span class="badge badge-high">Failed</span>`
                         : isDone
                         ? val && !val.passed
@@ -442,7 +454,7 @@ window.StudySpace.ViewsPrep = (() => {
                         : `<span class="badge badge-neutral">Pending</span>`;
 
                       return `
-                        <div class="sv-qa-row">
+                        <div class="sv-qa-row" ${needsRev ? 'style="border-color: var(--yellow-mid); background: #fffdf5;"' : ""}>
                           <label class="sv-qa-check">
                             <input type="checkbox" class="qa-q-chk" value="${esc(q.id)}" ${workflowState.selectedQIds.has(q.id) ? "checked" : ""} />
                           </label>
@@ -451,15 +463,21 @@ window.StudySpace.ViewsPrep = (() => {
                               <strong>${esc(qNum)}</strong>
                               <span class="badge badge-blue">${esc(q.marks || "5M")}</span>
                               <span class="badge badge-purple">${esc(q.part || "Part B")}</span>
+                              ${q.pageNumber ? `<span class="badge badge-neutral">p.${esc(q.pageNumber)}</span>` : ""}
+                              ${q.hasDiagram ? `<span class="badge badge-neutral">Diagram</span>` : ""}
                               ${q.duplicateOf ? `<span class="badge badge-medium">Refer to ${esc(q.duplicateOf)}</span>` : ""}
                               ${statusBadge}
                             </div>
                             <div class="sv-qa-text">${esc(q.question)}</div>
-                            ${isFail && workflowState.failedMessages[q.id] ? `<div style="font-size: 0.76rem; color: var(--red-accent); margin-top: 3px;">${esc(workflowState.failedMessages[q.id])}</div>` : ""}
+                            ${needsRev && q.reviewReason ? `<div style="font-size: 0.76rem; color: var(--yellow-accent); margin-top: 3px;">${esc(q.reviewReason)}</div>` : ""}
+                            ${isFail && workflowState.failedMessages[q.id] ? `<div style="font-size: 0.76rem; color: var(--red-accent); margin-top: 3px;">Error: ${esc(workflowState.failedMessages[q.id])}</div>` : ""}
                             ${val && !val.passed ? `<div style="font-size: 0.76rem; color: var(--yellow-accent); margin-top: 3px;">Validation: ${esc((val.issues || []).join("; "))}</div>` : ""}
                           </div>
-                          <div class="sv-qa-actions">
-                            <button type="button" class="btn btn-secondary btn-sm" data-qa-single="${esc(q.id)}" ${workflowState.loading ? "disabled" : ""}>
+                          <div class="sv-qa-actions" style="display: flex; gap: 6px; flex-wrap: wrap;">
+                            <button type="button" class="btn btn-secondary btn-sm" data-qa-edit="${esc(q.id)}" ${workflowState.loading ? "disabled" : ""}>
+                              ${needsRev ? "Fix / Verify" : "Edit"}
+                            </button>
+                            <button type="button" class="btn btn-secondary btn-sm" data-qa-single="${esc(q.id)}" ${workflowState.loading || needsRev ? "disabled" : ""}>
                               ${isFail ? "Retry" : isDone ? "Regenerate" : "Generate"}
                             </button>
                           </div>
@@ -539,64 +557,143 @@ window.StudySpace.ViewsPrep = (() => {
     `;
   }
 
-  async function runQaBatchGeneration(root, ctx, subject, mod, targetQuestions) {
+  function openEditQuestionModal(ctx, subjectId, modId, questionObj, onUpdated) {
+    const { openModal, closeModal, mutateState, showToast, esc } = ctx;
+    openModal(`
+      <div class="modal-header">
+        <h3>Verify &amp; Edit ${esc(questionObj.originalNumber || "Question")} (p.${esc(questionObj.pageNumber || 1)})</h3>
+        <button type="button" class="icon-btn" id="eqClose">✕</button>
+      </div>
+      ${
+        questionObj.reviewReason
+          ? `<div class="preview-notice" style="margin-bottom: 12px;">${esc(questionObj.reviewReason)}</div>`
+          : ""
+      }
+      <form id="editQForm">
+        <div class="form-group">
+          <label for="eqText">Complete Question Wording *</label>
+          <textarea id="eqText" class="textarea-control" rows="4" required>${esc(questionObj.question)}</textarea>
+        </div>
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="eqPart">Part</label>
+            <select id="eqPart" class="select-control">
+              ${["Part A", "Part B", "Part C"]
+                .map((p) => `<option value="${p}" ${questionObj.part === p ? "selected" : ""}>${p}</option>`)
+                .join("")}
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="eqMarks">Marks</label>
+            <select id="eqMarks" class="select-control">
+              ${["2M", "5M", "10M"]
+                .map((m) => `<option value="${m}" ${(questionObj.marks || "5M") === m ? "selected" : ""}>${m}</option>`)
+                .join("")}
+            </select>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" id="eqCancel">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save &amp; Mark Verified</button>
+        </div>
+      </form>
+    `);
+    document.getElementById("eqClose").onclick = closeModal;
+    document.getElementById("eqCancel").onclick = closeModal;
+    document.getElementById("editQForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const newText = document.getElementById("eqText").value.trim();
+      const newPart = document.getElementById("eqPart").value;
+      const newMarks = document.getElementById("eqMarks").value;
+      const check = assessQuestionCompleteness(newText, Boolean(questionObj.hasDiagram));
+
+      await mutateState((s) => {
+        const target = (s.questions || []).find((x) => x.id === questionObj.id);
+        if (target) {
+          target.question = newText;
+          target.part = newPart;
+          target.marks = newMarks;
+          target.needsReview = check.needsReview;
+          target.reviewReason = check.reviewReason;
+          target.answerResult = null;
+        }
+      });
+      closeModal();
+      showToast(check.needsReview ? "Updated, but question still looks incomplete." : "Question verified and ready for Gemini!", check.needsReview ? "warning" : "success");
+      if (typeof onUpdated === "function") onUpdated();
+    };
+  }
+
+  async function runQaIndividualGeneration(root, ctx, subject, mod, targetQuestions, forceRegenerate = false) {
     const { profile, state, mutateState, showToast } = ctx;
     if (!targetQuestions.length) return;
 
-    // Validate BYOK key if one is saved (check non-empty decryption before starting batch)
+    // 1. Strict BYOK validation before initiating generation
     const KV = window.StudySpace.KeyVault;
-    if (KV) {
-      const meta = KV.getKeyMeta(profile.uid);
-      if (meta.hasKey) {
-        const plain = await KV.getDecryptedGeminiKey(profile.uid);
-        if (!plain) {
-          showToast("Saved Gemini API key could not be decrypted. Re-enter it in AI Settings.", "warning");
-          return;
-        }
-      }
+    const byokKey = KV ? await KV.getDecryptedGeminiKey(profile.uid) : "";
+    if (!byokKey) {
+      showToast("Google Gemini API key required. Please set and test your key in AI Settings.", "warning");
+      window.StudySpace.ViewsPlanner.openAiSettingsModal(ctx, () => renderPrepView(root, ctx, "qa"));
+      return;
+    }
+
+    // 2. Filter out incomplete Needs Review questions (NEVER send incomplete questions to Gemini!)
+    const eligible = targetQuestions.filter((q) => !q.needsReview);
+    const skippedReview = targetQuestions.length - eligible.length;
+    if (skippedReview > 0) {
+      showToast(`Skipped ${skippedReview} 'Needs Review' question(s). Click 'Fix / Verify' on them first.`, "warning");
+    }
+    if (!eligible.length) return;
+
+    // 3. Unless explicitly regenerating 1 question, skip already-generated questions
+    const toProcess = forceRegenerate ? eligible : eligible.filter((q) => !q.answerResult);
+    if (!toProcess.length) {
+      showToast("Selected questions are already generated. Click 'Regenerate' on an item to re-run it.", "info");
+      return;
     }
 
     const modAllQuestions = (state.questions || []).filter(
       (q) => q.subjectId === subject.id && q.moduleId === mod.id
     );
 
-    // Ensure canonical duplicate targets referenced by targetQuestions are also included if unanswered
-    const batchList = [];
-    const seenIds = new Set();
-    for (const q of targetQuestions) {
+    // Ensure canonical target runs before any duplicate question referencing it
+    const orderedQueue = [];
+    const queuedIds = new Set();
+    for (const q of toProcess) {
       if (q.duplicateOf) {
         const canonical = modAllQuestions.find(
           (mq) => String(mq.originalNumber || "").toLowerCase() === String(q.duplicateOf).toLowerCase()
         );
-        if (canonical && !canonical.answerResult && !seenIds.has(canonical.id)) {
-          seenIds.add(canonical.id);
-          batchList.push(canonical);
+        if (canonical && !canonical.answerResult && !canonical.needsReview && !queuedIds.has(canonical.id)) {
+          queuedIds.add(canonical.id);
+          orderedQueue.push(canonical);
         }
       }
-      if (!seenIds.has(q.id)) {
-        seenIds.add(q.id);
-        batchList.push(q);
+      if (!queuedIds.has(q.id)) {
+        queuedIds.add(q.id);
+        orderedQueue.push(q);
       }
     }
 
     workflowState.loading = true;
-    workflowState.batchProgress = { done: 0, total: batchList.length, currentLabel: "Preparing batch..." };
+    workflowState.batchProgress = { done: 0, total: orderedQueue.length, currentLabel: "Validating BYOK key..." };
     renderPrepView(root, ctx, "qa");
 
-    const BATCH_SIZE = 3;
     let successCount = 0;
+    let failCount = 0;
 
-    for (let start = 0; start < batchList.length; start += BATCH_SIZE) {
-      const chunk = batchList.slice(start, start + BATCH_SIZE);
+    for (let i = 0; i < orderedQueue.length; i++) {
+      const q = orderedQueue[i];
+      workflowState.generatingQIds = new Set([q.id]);
       workflowState.batchProgress = {
-        done: start,
-        total: batchList.length,
-        currentLabel: `Generating ${chunk.map((c) => c.originalNumber || "Q").join(", ")}...`
+        done: i,
+        total: orderedQueue.length,
+        currentLabel: `Generating ${q.originalNumber || `Q${i + 1}`} (${i + 1}/${orderedQueue.length})...`
       };
       renderPrepView(root, ctx, "qa");
 
       try {
-        const res = await generateQaQuestionsBatch({
+        const res = await generateSingleQaQuestionWithByok({
           uid: profile.uid,
           subjectName: subject.name,
           module: {
@@ -606,34 +703,36 @@ window.StudySpace.ViewsPrep = (() => {
             topics: mod.topics || [],
             rawExcerpt: mod.rawExcerpt || ""
           },
-          questions: chunk,
+          question: q,
           detailLevel: workflowState.qaDetail,
           codingLanguage: workflowState.codingLanguage,
-          useByok: true
+          moduleQuestions: (state.questions || []).filter((x) => x.subjectId === subject.id && x.moduleId === mod.id)
         });
 
         await mutateState((s) => {
-          chunk.forEach((origQ, idx) => {
-            const stQ = (s.questions || []).find((x) => x.id === origQ.id);
-            const genItem = res.items?.[idx];
-            if (stQ && genItem) {
-              genItem.validation = validateQaAnswer(origQ, genItem, modAllQuestions);
-              stQ.answerResult = genItem;
-              workflowState.failedQIds.delete(origQ.id);
-              delete workflowState.failedMessages[origQ.id];
-              successCount += 1;
-            }
-          });
+          const stQ = (s.questions || []).find((x) => x.id === q.id);
+          if (stQ && res.item) {
+            stQ.answerResult = res.item;
+          }
         });
+        workflowState.failedQIds.delete(q.id);
+        delete workflowState.failedMessages[q.id];
+        successCount += 1;
       } catch (err) {
-        chunk.forEach((q) => {
-          workflowState.failedQIds.add(q.id);
-          workflowState.failedMessages[q.id] = err.message || "Generation failed";
-        });
+        workflowState.failedQIds.add(q.id);
+        workflowState.failedMessages[q.id] = err.message || "Gemini API request failed";
+        failCount += 1;
+      } finally {
+        workflowState.generatingQIds.delete(q.id);
+      }
+
+      // Gentle spacing between individual Gemini requests to avoid rate spikes
+      if (i < orderedQueue.length - 1) {
+        await new Promise((r) => setTimeout(r, 400));
       }
     }
 
-    const updatedModQs = (state.questions || []).filter(
+    const updatedFiltered = (state.questions || []).filter(
       (q) =>
         q.subjectId === subject.id &&
         q.moduleId === mod.id &&
@@ -641,11 +740,16 @@ window.StudySpace.ViewsPrep = (() => {
     );
     workflowState.loading = false;
     workflowState.batchProgress = null;
+
     if (successCount > 0) {
-      workflowState.generatedDoc = buildModuleDocFromSavedQuestions(subject, mod, updatedModQs);
-      showToast(`Generated ${successCount} answer(s)! Review preview & download PDF below.`);
-    } else {
-      showToast("Generation failed for selected questions. Check AI Settings or retry failed items.", "warning");
+      workflowState.generatedDoc = buildModuleDocFromSavedQuestions(subject, mod, updatedFiltered);
+    }
+    if (failCount === 0 && successCount > 0) {
+      showToast(`Successfully generated ${successCount} answer(s) via Gemini!`);
+    } else if (successCount > 0 && failCount > 0) {
+      showToast(`Generated ${successCount}, ${failCount} failed. Click 'Retry Failed' to re-run only failed items.`, "warning");
+    } else if (failCount > 0) {
+      showToast(`Generation failed (${failCount} item(s)). Review error messages or API Settings.`, "warning");
     }
     renderPrepView(root, ctx, "qa");
   }
@@ -691,20 +795,17 @@ window.StudySpace.ViewsPrep = (() => {
       });
 
       document.getElementById("qaGenModuleBtn")?.addEventListener("click", () => {
-        const allFiltered = getFilteredModQuestions();
-        const pending = allFiltered.filter((q) => !q.answerResult || workflowState.failedQIds.has(q.id));
-        const target = pending.length ? pending : allFiltered;
-        runQaBatchGeneration(root, ctx, subject, mod, target);
+        runQaIndividualGeneration(root, ctx, subject, mod, getFilteredModQuestions(), false);
       });
 
       document.getElementById("qaGenSelectedBtn")?.addEventListener("click", () => {
         const chosen = getFilteredModQuestions().filter((q) => workflowState.selectedQIds.has(q.id));
-        runQaBatchGeneration(root, ctx, subject, mod, chosen);
+        runQaIndividualGeneration(root, ctx, subject, mod, chosen, false);
       });
 
       document.getElementById("qaRetryFailedBtn")?.addEventListener("click", () => {
         const failed = getFilteredModQuestions().filter((q) => workflowState.failedQIds.has(q.id));
-        runQaBatchGeneration(root, ctx, subject, mod, failed);
+        runQaIndividualGeneration(root, ctx, subject, mod, failed, true);
       });
 
       document.getElementById("qaPreviewModuleBtn")?.addEventListener("click", () => {
@@ -713,10 +814,17 @@ window.StudySpace.ViewsPrep = (() => {
         renderPrepView(root, ctx, "qa");
       });
 
+      root.querySelectorAll("[data-qa-edit]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const q = getFilteredModQuestions().find((x) => x.id === btn.dataset.qaEdit);
+          if (q) openEditQuestionModal(ctx, subject.id, mod.id, q, () => renderPrepView(root, ctx, "qa"));
+        });
+      });
+
       root.querySelectorAll("[data-qa-single]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const q = getFilteredModQuestions().find((x) => x.id === btn.dataset.qaSingle);
-          if (q) runQaBatchGeneration(root, ctx, subject, mod, [q]);
+          if (q) runQaIndividualGeneration(root, ctx, subject, mod, [q], true);
         });
       });
       return;
@@ -781,10 +889,10 @@ window.StudySpace.ViewsPrep = (() => {
       <section class="card">
         <div class="card-header" style="margin-bottom: 14px;">
           <div>
-            <h3 class="card-title">Step 4: Preview &amp; PDF Download</h3>
+            <h3 class="card-title">Step 4: Complete Module PDF Preview &amp; Download</h3>
           </div>
           <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-            <button type="button" class="btn btn-primary" id="downloadGeneratedPdfBtn">Download Module PDF</button>
+            <button type="button" class="btn btn-primary" id="downloadGeneratedPdfBtn">Download Complete Module PDF</button>
             ${
               docData.activity === "qa" && selectedSubject && (selectedSubject.modules || []).length > 1
                 ? `<button type="button" class="btn btn-secondary" id="downloadFullSubjectQaBtn">Download Complete Subject PDF</button>`

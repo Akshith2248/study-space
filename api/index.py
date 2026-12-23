@@ -50,9 +50,11 @@ def call_gemini(prompt_text, images_b64=None):
 
     if images_b64:
         parts = [{"type": "text", "text": prompt_text}]
-        for img_b64 in images_b64[:6]:
-            clean_b64 = img_b64.split(",", 1)[-1]
-            parts.append({"type": "image", "data": clean_b64, "mime_type": "image/jpeg"})
+        for img_b64 in images_b64[:8]:
+            raw_val = img_b64.get("dataUrl", "") if isinstance(img_b64, dict) else str(img_b64)
+            clean_b64 = raw_val.split(",", 1)[-1]
+            if clean_b64:
+                parts.append({"type": "image", "data": clean_b64, "mime_type": "image/jpeg"})
         payload_input = parts
     else:
         payload_input = prompt_text
@@ -328,6 +330,36 @@ def normalize_roman_or_int(token):
         return 1
 
 
+def assess_question_completeness(q_text, page_has_diagram=False):
+    clean = re.sub(r"[\(\[]\s*\d{1,2}\s*(?:M|marks?)\s*[\)\]]", "", str(q_text or ""), flags=re.I).strip()
+    clean_stripped = clean.rstrip(" .:,;-")
+    words = clean_stripped.split()
+
+    if len(clean_stripped) < 15 or len(words) < 3:
+        return True, "Extracted question is very short or truncated; verify complete wording from PDF."
+
+    dangling_tail = re.search(
+        r"\b(of|on|in|for|to|at|by|from|with|using|into|and|or|the|a|an|between|among|following|merge|steps|given|below|shown|sort|search|tree|graph)\s*$",
+        clean_stripped,
+        re.I,
+    )
+    if dangling_tail:
+        tok = dangling_tail.group(1)
+        return True, f"Question appears cut off at trailing '{tok}'. Verify continuation lines or array/diagram from PDF."
+
+    asks_following = re.search(r"\b(?:the\s+following|given\s+below|as\s+shown|solve\s+these|following\s+recurrence|following\s+data)\b", clean_stripped, re.I)
+    has_payload = bool(re.search(r"(?:=|\d+\s*,\s*\d+|\{\s*\d+|->|\([a-z]\))", clean_stripped, re.I))
+    if asks_following and not has_payload:
+        if page_has_diagram:
+            return True, "References data/diagram on PDF page — verify or complete missing expression/figure."
+        return True, "References 'the following' / 'given below' without extracted expression or data."
+
+    if re.search(r"\b(?:diagram|figure|graph\s+given|tree\s+shown)\b", clean_stripped, re.I) and page_has_diagram:
+        return True, "Question references a diagram/image on the PDF page; verify visual details before generating."
+
+    return False, ""
+
+
 def extract_academic_structure_fallback(sources):
     """
     Multi-document deterministic analyzer that merges Syllabus, Question Bank,
@@ -408,10 +440,11 @@ def extract_academic_structure_fallback(sources):
         current_mod = None
         current_part = "Part A"
         current_page = 1
+        page_has_diagram = False
         collecting_q = False
         in_rubric = False
+        current_q_int = 0
         q_buf = []
-
         q_num_buf = ""
 
         def flush_qb_q():
@@ -422,13 +455,13 @@ def extract_academic_structure_fallback(sources):
                 q_num_buf = ""
                 return
             full_q = re.sub(r"\s+", " ", " ".join(q_buf)).strip()
-            full_q = re.split(r"\s+(?:Understand|Remember|Apply|Analyze|Evaluate|Create)\b", full_q, maxsplit=1, flags=re.I)[0].strip()
+            full_q = re.sub(r"\s+(?:Understand|Remember|Apply|Analyze|Evaluate|Create)(?:\s+CO\d+)?$", "", full_q, flags=re.I).strip()
             orig_num = q_num_buf or str(len(all_questions) + 1)
             q_buf = []
             q_num_buf = ""
             collecting_q = False
             in_rubric = False
-            if len(full_q) < 10:
+            if len(full_q) < 8:
                 return
 
             marks_m = re.search(r"[\(\[]\s*(\d{1,2})\s*(?:M|marks?)\s*[\)\]]|\b(\d{1,2})\s+marks?\b", full_q, re.I)
@@ -442,12 +475,13 @@ def extract_academic_structure_fallback(sources):
             else:
                 marks = "5M"
 
+            needs_review, review_reason = assess_question_completeness(full_q, page_has_diagram)
             clean_topic = clean_question_topic_phrase(full_q)[:110]
             mod_ref = current_mod or get_or_create_mod(1, "General")
             dkey = f"{mod_ref['moduleNumber']}:{question_dedupe_key(full_q)}"
 
             dup_of = None
-            if dkey in seen_q_keys and len(dkey.split(":", 1)[1].split()) >= 2:
+            if not needs_review and dkey in seen_q_keys and len(dkey.split(":", 1)[1].split()) >= 2:
                 canonical = seen_q_keys[dkey]
                 canonical["frequency"] = canonical.get("frequency", 1) + 1
                 dup_of = canonical.get("originalNumber")
@@ -462,10 +496,13 @@ def extract_academic_structure_fallback(sources):
                 "topicName": clean_topic,
                 "sourceRef": filename,
                 "pageNumber": current_page,
+                "hasDiagram": page_has_diagram,
+                "needsReview": needs_review,
+                "reviewReason": review_reason,
                 "frequency": 1,
                 "duplicateOf": dup_of,
             }
-            if dkey not in seen_q_keys:
+            if dkey not in seen_q_keys and not needs_review:
                 seen_q_keys[dkey] = q_obj
             all_questions.append(q_obj)
 
@@ -486,15 +523,22 @@ def extract_academic_structure_fallback(sources):
         i = 0
         while i < len(lines):
             ln = lines[i]
+            if ln == "[Page contains embedded diagram/image]":
+                page_has_diagram = True
+                i += 1
+                continue
+
             pm_page = page_re.match(ln)
             if pm_page:
                 current_page = int(pm_page.group(1) or pm_page.group(2))
+                page_has_diagram = False
                 i += 1
                 continue
 
             mm = module_re.match(ln)
             if mm:
                 flush_qb_q()
+                current_q_int = 0
                 mod_num = normalize_roman_or_int(mm.group(1))
                 title_part = mm.group(2).strip(" :-")
                 if not title_part and i + 1 < len(lines) and not part_re.match(lines[i + 1]) and not row_re.match(lines[i + 1]) and not rub_re.match(lines[i + 1]) and len(lines[i + 1]) < 80:
@@ -506,8 +550,11 @@ def extract_academic_structure_fallback(sources):
                 continue
 
             if current_mod is None:
-                i += 1
-                continue
+                if is_qb and (row_re.match(ln) or part_re.match(ln)):
+                    current_mod = get_or_create_mod(1, combined_subject or "Module 1")
+                else:
+                    i += 1
+                    continue
 
             # Detect formulas / algorithms / diagram hints
             if re.search(r"(?:=|O\([^)]+\)|Ω\([^)]+\)|Θ\([^)]+\)|formula|equation)", ln, re.I) and len(ln) < 160:
@@ -525,19 +572,29 @@ def extract_academic_structure_fallback(sources):
                 if pm:
                     flush_qb_q()
                     current_part = f"Part {pm.group(1).upper()}"
+                    current_q_int = 0
                     i += 1
                     continue
-                if tax_re.match(ln) or rub_re.match(ln):
+                # Ignore standalone Bloom taxonomy tags WITHOUT breaking multi-line question continuation!
+                if tax_re.match(ln) and len(ln.split()) <= 3:
+                    i += 1
+                    continue
+                if rub_re.match(ln):
                     flush_qb_q()
                     in_rubric = True
                     i += 1
                     continue
                 rm = row_re.match(ln)
                 rm_num = int(re.match(r"(\d+)", rm.group(1)).group(1)) if rm else 0
-                if rm and 1 <= rm_num <= 50 and (not collecting_q or in_rubric or (rm.group(2) and rm.group(2).strip() and rm.group(2).strip()[0].isupper())):
+                buf_joined = " ".join(q_buf).strip()
+                expects_subitem = bool(re.search(r"(?:following|:|\bof|\bon|\bin|\bfor)\s*$", buf_joined, re.I))
+                is_math_or_sub = bool(rm and rm.group(2) and ("=" in rm.group(2) or rm_num <= current_q_int and current_q_int >= 2 and expects_subitem))
+
+                if rm and 1 <= rm_num <= 60 and not is_math_or_sub and (not collecting_q or in_rubric or rm_num == current_q_int + 1 or (rm.group(2) and rm.group(2).strip() and rm.group(2).strip()[0].isupper() and not expects_subitem)):
                     flush_qb_q()
                     collecting_q = True
                     in_rubric = False
+                    current_q_int = rm_num
                     q_num_buf = re.sub(r"\s+", "", rm.group(1))
                     if rm.group(2):
                         q_buf.append(rm.group(2).strip())
@@ -598,6 +655,7 @@ def extract_academic_structure_fallback(sources):
         for q in all_questions if q.get("duplicateOf")
     ]
 
+    needs_review_count = sum(1 for q in all_questions if q.get("needsReview"))
     return {
         "subjectName": combined_subject or "Uploaded Academic Subject",
         "subjectCode": combined_code,
@@ -617,146 +675,20 @@ def extract_academic_structure_fallback(sources):
             "marksDistribution": marks_dist,
             "similarQuestionsCount": len(similar_pairs),
             "similarPairs": similar_pairs,
+            "needsReviewCount": needs_review_count,
         },
         "extractionSource": "built-in-analyzer",
         "notice": (
-            f"Analysed {len(sources)} source(s): {len(ordered_mods)} module(s), {len(all_questions)} question(s), {len(similar_pairs)} similar question(s) detected."
+            f"Analysed {len(sources)} source(s): {len(ordered_mods)} module(s), {len(all_questions)} question(s), {len(similar_pairs)} similar, {needs_review_count} need review."
             + (f" Skipped duplicate file(s): {', '.join(duplicate_files)}." if duplicate_files else "")
         ),
     }
 
 
-def build_fallback_qa(payload):
-    subj = payload.get("subjectName", "Subject")
-    mod = payload.get("module", {})
-    category = payload.get("category", "All Parts")
-    detail = payload.get("detailLevel", "Standard exam answer")
-    questions = payload.get("questions", [])
-
-    if category != "All Parts":
-        questions = [q for q in questions if (q.get("part") or "").lower() == category.lower()]
-
-    if not questions:
-        return {
-            "activity": "qa",
-            "subjectName": subj,
-            "moduleName": mod.get("name", "Module"),
-            "category": category,
-            "detailLevel": detail,
-            "generatedBy": "source-grounded",
-            "missingNotice": f"No uploaded Question Bank questions matched {category} in {mod.get('name', 'this module')}. Upload a Question Bank PDF or choose 'All Parts'.",
-            "items": [],
-        }
-
-    items = []
-    context_text = mod.get("rawExcerpt") or ""
-    coding_lang = payload.get("codingLanguage") or "C"
-    for idx, q in enumerate(questions, 1):
-        marks = q.get("marks") or "5M"
-        q_text = q.get("question", "")
-        orig_num = q.get("originalNumber") or f"Q{idx}"
-        dup_of = q.get("duplicateOf")
-        topic_hint = q.get("topicName") or "Core Concept"
-        matching_topic = next((t for t in (mod.get("topics") or []) if t.get("name", "").lower() in topic_hint.lower() or topic_hint.lower() in t.get("name", "").lower()), None)
-        ctx = (matching_topic or {}).get("syllabusContext") or context_text[:260]
-
-        if dup_of:
-            items.append({
-                "number": orig_num,
-                "originalNumber": orig_num,
-                "question": q_text,
-                "part": q.get("part", "Part A"),
-                "marks": marks,
-                "duplicateOf": dup_of,
-                "sourceRef": f"{q.get('sourceRef', 'QB')} (p.{q.get('pageNumber', 1)})",
-                "answerBlocks": [
-                    {"heading": "Reference", "text": f"Refer to {dup_of} – Same answer."}
-                ],
-                "validation": {"passed": True, "notes": ["Valid same-module duplicate reference."]},
-            })
-            continue
-
-        is_2m = "2" in marks or "3" in marks
-        asks_algo = bool(re.search(r"\b(?:algorithm|pseudocode|procedure|steps?)\b", q_text, re.I))
-        asks_code = bool(re.search(r"\b(?:program|code|implement(?:ation)?|write\s+a\s+(?:c|c\+\+|java|python)|function\s+for)\b", q_text, re.I))
-        asks_cmp = bool(re.search(r"\b(?:compare|differentiate|distinguish|differences?\s+between|versus|\bvs\.?\b)\b", q_text, re.I))
-        asks_char = bool(re.search(r"\b(?:characteristics?|features?|properties?|advantages?|merits?|disadvantages?|limitations?|applications?|uses?)\b", q_text, re.I))
-
-        answer_blocks = []
-        if is_2m and detail != "Detailed explanation":
-            answer_blocks.append({"heading": "1. Definition", "text": f"{topic_hint}: {ctx or 'Core concept from ' + mod.get('name', '')}."})
-            answer_blocks.append({"heading": "2. Key Points", "points": [f"Core principle of {topic_hint}.", "Mention one concise exam example or formula."]})
-        else:
-            answer_blocks.append({"heading": "1. Definition & Introduction", "text": f"{topic_hint}: {ctx or 'Concept covered under ' + mod.get('name', '') + ' (' + subj + ').'}"})
-            answer_blocks.append({
-                "heading": "2. Main Explanation",
-                "points": [
-                    f"Primary Principle: Explains the fundamental mechanism behind {topic_hint}.",
-                    "Working Process: Operates through clear step-by-step academic rules.",
-                    "Exam Emphasis: Connect theoretical rules to practical semester problem-solving.",
-                ],
-            })
-            if asks_char:
-                answer_blocks.append({
-                    "heading": "3. Key Points (Characteristics / Advantages / Applications)",
-                    "points": [
-                        "Clarity & Precision: Well-defined structure for reliable execution.",
-                        "Efficiency: Balances resource cost and performance.",
-                        "Modularity: Breaks complex behavior into reusable components.",
-                        "Scalability: Adapts across practical B.Tech problem sizes.",
-                        "Practical Utility: Widely used in core computing and engineering workflows.",
-                    ],
-                })
-            if asks_cmp:
-                answer_blocks.append({
-                    "heading": "Comparison Table",
-                    "table": {
-                        "headers": ["Basis", "First Concept", "Second Concept"],
-                        "rows": [
-                            ["Core Focus", "Primary approach / model", "Alternative approach / model"],
-                            ["Use Case", "Best suited for structured cases", "Best suited for flexible cases"],
-                        ],
-                    },
-                })
-            if asks_algo:
-                answer_blocks.append({
-                    "heading": "Algorithm",
-                    "points": [
-                        "Step 1: Start and read the input parameters.",
-                        f"Step 2: Initialize required structures for {topic_hint}.",
-                        "Step 3: Process elements iteratively/recursively while checking boundary conditions.",
-                        "Step 4: Return or display the verified output and Stop.",
-                    ],
-                })
-            if asks_code:
-                answer_blocks.append({
-                    "heading": f"Program ({coding_lang})",
-                    "code": f"// Connect your Gemini API key in AI Settings for full custom {coding_lang} code for:\n// {q_text[:90]}",
-                    "sampleIo": "Sample Input: Standard valid test case\nSample Output: Verified result",
-                })
-            if not is_2m:
-                answer_blocks.append({"heading": "Diagram", "diagram": f"[Input] ---> ({topic_hint}) ---> [Output]"})
-                answer_blocks.append({"heading": "Conclusion", "text": f"Connect your Google Gemini API key in Profile -> AI Settings for complete textbook-grade 5M/10M answers tailored specifically to {topic_hint}."})
-
-        items.append({
-            "number": orig_num,
-            "originalNumber": orig_num,
-            "question": q_text,
-            "part": q.get("part", "Part A"),
-            "marks": marks,
-            "duplicateOf": None,
-            "sourceRef": f"{q.get('sourceRef', 'QB')} (p.{q.get('pageNumber', 1)})",
-            "answerBlocks": answer_blocks,
-        })
-
+def build_no_qa_key_error(payload):
     return {
-        "activity": "qa",
-        "subjectName": subj,
-        "moduleName": mod.get("name", "Module"),
-        "category": category,
-        "detailLevel": detail,
-        "generatedBy": "source-grounded",
-        "items": items,
+        "ok": False,
+        "error": "No valid Google Gemini API key configured. Provide and test your personal API key in Profile -> AI Settings.",
     }
 
 
@@ -1011,7 +943,7 @@ def handle_generate_content(payload):
     questions = payload.get("questions") or []
 
     if activity == "qa":
-        fallback_fn = build_fallback_qa
+        fallback_fn = build_no_qa_key_error
         prompt_spec = f"""Generate accurate, exam-oriented B.Tech answers strictly for:
 Subject: {subj} | Module: {mod.get('name')} | Category: {payload.get('category', 'All Parts')} | Programming Language (if code needed without language specified): {payload.get('codingLanguage', 'C')}
 Rules:
@@ -1060,6 +992,9 @@ Return ONLY valid JSON: {{"activity":"important","subjectName":"{subj}","moduleN
                 return 200, parsed
     except Exception:
         pass
+
+    if activity == "qa":
+        return 400, build_no_qa_key_error(payload)
 
     return 200, fallback_fn(payload)
 

@@ -62,7 +62,7 @@ window.StudySpace.ViewsPlanner = (() => {
         </div>
 
         <div style="font-size: 0.78rem; color: var(--text-secondary); background: var(--bg-subtle); border: 1px solid var(--border-light); padding: 9px 12px; border-radius: 10px; margin-bottom: 12px; line-height: 1.45;">
-          <strong>Security &amp; Usage:</strong> Encrypted locally in your browser (AES-GCM), never saved in Firestore or GitHub, and never placed in URLs. Generating answers uses your personal Google AI Studio quota; monitor billing/limits in Google AI Studio.
+          <strong>Security &amp; Usage:</strong> Encrypted in your active browser session only (<code>sessionStorage</code> + AES-GCM) and cleared automatically when your session ends—never saved in Firestore, plain localStorage, PDFs, URLs, or GitHub. You are responsible for your Google Gemini API usage and any applicable charges.
         </div>
 
         <div id="aiTestResultBox" style="display: none; font-size: 0.82rem; margin-bottom: 10px; padding: 8px 10px; border-radius: 8px;"></div>

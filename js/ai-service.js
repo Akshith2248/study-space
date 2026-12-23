@@ -92,12 +92,16 @@ window.StudySpace.AiService = (() => {
     let inputPayload = promptText;
     if (Array.isArray(imagesB64) && imagesB64.length > 0) {
       inputPayload = [{ type: "text", text: promptText }];
-      for (const img of imagesB64.slice(0, 6)) {
-        inputPayload.push({
-          type: "image",
-          data: String(img).split(",").pop(),
-          mime_type: "image/jpeg"
-        });
+      for (const img of imagesB64.slice(0, 8)) {
+        const rawImg = typeof img === "object" && img !== null ? img.dataUrl || "" : String(img);
+        const cleanImg = rawImg.split(",").pop();
+        if (cleanImg) {
+          inputPayload.push({
+            type: "image",
+            data: cleanImg,
+            mime_type: "image/jpeg"
+          });
+        }
       }
     }
 
@@ -148,10 +152,14 @@ window.StudySpace.AiService = (() => {
       // If an older or preview model only routes via models/{model}:generateContent
       if (err.status === 400 || err.status === 404) {
         const parts = [{ text: promptText }];
-        for (const img of (imagesB64 || []).slice(0, 6)) {
-          parts.push({
-            inlineData: { mimeType: "image/jpeg", data: String(img).split(",").pop() }
-          });
+        for (const img of (imagesB64 || []).slice(0, 8)) {
+          const rawImg = typeof img === "object" && img !== null ? img.dataUrl || "" : String(img);
+          const cleanImg = rawImg.split(",").pop();
+          if (cleanImg) {
+            parts.push({
+              inlineData: { mimeType: "image/jpeg", data: cleanImg }
+            });
+          }
         }
         const gcRes = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`,
@@ -275,6 +283,40 @@ window.StudySpace.AiService = (() => {
     return [...new Set(tokens)].sort().join(" ");
   }
 
+  function assessQuestionCompleteness(qText, pageHasDiagram = false) {
+    const clean = String(qText || "").replace(/[\(\[]\s*\d{1,2}\s*(?:M|marks?)\s*[\)\]]/gi, "").trim();
+    const stripped = clean.replace(/[.:,;\-]+$/, "").trim();
+    const words = stripped.split(/\s+/).filter(Boolean);
+
+    if (stripped.length < 15 || words.length < 3) {
+      return { needsReview: true, reviewReason: "Extracted text is too short or truncated; verify full wording from PDF." };
+    }
+    const danglingMatch = stripped.match(/\b(of|on|in|for|to|at|by|from|with|using|into|and|or|the|a|an|between|among|following|merge|steps|given|below|shown|sort|search|tree|graph)\s*$/i);
+    if (danglingMatch) {
+      return {
+        needsReview: true,
+        reviewReason: `Ends abruptly with '${danglingMatch[1]}'. Complete the missing expression, data, or diagram reference.`
+      };
+    }
+    const asksFollowing = /\b(?:the\s+following|given\s+below|as\s+shown|solve\s+these|following\s+recurrence|following\s+data)\b/i.test(stripped);
+    const hasPayload = /(?:=|\d+\s*,\s*\d+|\{\s*\d+|->|\([a-z]\))/i.test(stripped);
+    if (asksFollowing && !hasPayload) {
+      return {
+        needsReview: true,
+        reviewReason: pageHasDiagram
+          ? "References data/figure on PDF page — verify missing expression or diagram."
+          : "References 'the following' / 'given below' without extracted expression or values."
+      };
+    }
+    if (/\b(?:diagram|figure|graph\s+given|tree\s+shown)\b/i.test(stripped) && pageHasDiagram) {
+      return {
+        needsReview: true,
+        reviewReason: "References an image/diagram on the PDF page; confirm visual details before generating."
+      };
+    }
+    return { needsReview: false, reviewReason: "" };
+  }
+
   function extractSingleSourceClient({ text, filename, docType }) {
     const lines = String(text || "")
       .split(/\r?\n/)
@@ -311,6 +353,8 @@ window.StudySpace.AiService = (() => {
     let currentMod = null;
     let currentPart = "Part A";
     let currentPage = 1;
+    let pageHasDiagram = false;
+    let currentQInt = 0;
     let qBuf = [];
     let qNumBuf = "";
     let collectingQ = false;
@@ -367,13 +411,14 @@ window.StudySpace.AiService = (() => {
         ? "10M"
         : "5M";
 
-      const fullQ = fullRaw.split(/\s+(?:Understand|Remember|Apply|Analyze|Evaluate|Create)\b/i)[0].trim();
+      const fullQ = fullRaw.replace(/\s+(?:Understand|Remember|Apply|Analyze|Evaluate|Create)(?:\s+CO\d+)?$/i, "").trim();
       qBuf = [];
       qNumBuf = "";
       collectingQ = false;
       inRubric = false;
-      if (fullQ.length < 10) return;
+      if (fullQ.length < 8) return;
 
+      const { needsReview, reviewReason } = assessQuestionCompleteness(fullQ, pageHasDiagram);
       const tName = cleanQuestionPhraseClient(fullQ);
       if (currentMod.topics.length < 20 && !currentMod.topics.some((t) => t.name.toLowerCase() === tName.toLowerCase())) {
         currentMod.topics.push({
@@ -393,20 +438,30 @@ window.StudySpace.AiService = (() => {
         moduleName: currentMod.name,
         topicName: tName,
         sourceRef: filename,
-        pageNumber: currentPage
+        pageNumber: currentPage,
+        hasDiagram: pageHasDiagram,
+        needsReview,
+        reviewReason
       });
     };
 
     for (const ln of lines) {
+      if (ln === "[Page contains embedded diagram/image]") {
+        pageHasDiagram = true;
+        continue;
+      }
+
       const pMatch = ln.match(pageRe);
       if (pMatch) {
         currentPage = Number(pMatch[1]) || currentPage;
+        pageHasDiagram = false;
         continue;
       }
 
       const mm = ln.match(modRe);
       if (mm) {
         flushQ();
+        currentQInt = 0;
         currentMod = ensureModule(mm[1], mm[2]);
         continue;
       }
@@ -415,6 +470,7 @@ window.StudySpace.AiService = (() => {
       if (pm) {
         flushQ();
         currentPart = `Part ${pm[1].toUpperCase()}`;
+        currentQInt = 0;
         continue;
       }
 
@@ -442,16 +498,27 @@ window.StudySpace.AiService = (() => {
       }
 
       if (isQB) {
-        const rm = ln.match(rowRe);
-        if (rm && rm[2].trim().length > 4) {
-          flushQ();
-          collectingQ = true;
-          qNumBuf = rm[1].replace(/\s+/g, "");
-          qBuf.push(rm[2].trim());
+        if (taxRe.test(ln) && ln.split(/\s+/).length <= 3) {
+          // Ignore Bloom taxonomy metadata tokens without breaking continuation lines!
           continue;
         }
-        if (taxRe.test(ln) || rubRe.test(ln)) {
+        if (rubRe.test(ln)) {
           inRubric = true;
+          continue;
+        }
+        const rm = ln.match(rowRe);
+        const rmNum = rm ? parseInt((rm[1].match(/\d+/) || ["0"])[0], 10) : 0;
+        const bufJoined = qBuf.join(" ").trim();
+        const expectsSub = /(?:following|:|\bof|\bon|\bin|\bfor)\s*$/i.test(bufJoined);
+        const isMathOrSub = Boolean(rm && rm[2] && ("=".includes(rm[2]) || rm[2].includes("=") || (rmNum <= currentQInt && currentQInt >= 2 && expectsSub)));
+
+        if (rm && rmNum >= 1 && rmNum <= 60 && !isMathOrSub && (!collectingQ || inRubric || rmNum === currentQInt + 1 || (rm[2].trim() && /^[A-Z]/.test(rm[2].trim()) && !expectsSub))) {
+          flushQ();
+          collectingQ = true;
+          inRubric = false;
+          currentQInt = rmNum;
+          qNumBuf = rm[1].replace(/\s+/g, "");
+          if (rm[2].trim()) qBuf.push(rm[2].trim());
           continue;
         }
         if (collectingQ && !inRubric) qBuf.push(ln);
@@ -500,7 +567,7 @@ window.StudySpace.AiService = (() => {
       const dKey = `${modKey}:${fp}`;
       let duplicateOf = q.duplicateOf || null;
 
-      if (!duplicateOf && fp.split(/\s+/).length >= 2) {
+      if (!duplicateOf && !q.needsReview && fp.split(/\s+/).length >= 2) {
         if (seenByModuleAndKey.has(dKey)) {
           const canonical = seenByModuleAndKey.get(dKey);
           canonical.frequency = (canonical.frequency || 1) + 1;
@@ -543,7 +610,8 @@ window.StudySpace.AiService = (() => {
         questionsPerModule,
         marksDistribution,
         similarQuestionsCount: similarPairs.length,
-        similarPairs
+        similarPairs,
+        needsReviewCount: enriched.filter((q) => Boolean(q.needsReview)).length
       }
     };
   }
@@ -728,227 +796,95 @@ Return ONLY valid JSON:
 }`;
   }
 
-  function clientFallbackGenerateQaItems({ subjectName, moduleName, moduleTopics = [], questions = [], detailLevel, codingLanguage = "C" }) {
-    return questions.map((q, idx) => {
-      const origNum = q.originalNumber || `Q${idx + 1}`;
-      if (q.duplicateOf) {
-        return {
-          number: origNum,
-          originalNumber: origNum,
-          question: q.question,
-          part: q.part || "Part A",
-          marks: q.marks || "5M",
-          duplicateOf: q.duplicateOf,
-          sourceRef: q.pageNumber ? `${q.sourceRef || "QB"} (p.${q.pageNumber})` : (q.sourceRef || "QB"),
-          answerBlocks: [{ heading: "Reference", text: `Refer to ${q.duplicateOf} – Same answer.` }]
-        };
-      }
+  async function generateSingleQaQuestionWithByok({
+    uid,
+    subjectName,
+    module,
+    question,
+    detailLevel,
+    codingLanguage = "C",
+    moduleQuestions = []
+  }) {
+    if (!question) {
+      throw new Error("Missing question data.");
+    }
+    if (question.needsReview) {
+      throw new Error(question.reviewReason || "Question is incomplete (Needs Review). Edit and verify wording first.");
+    }
 
-      const qText = q.question || "";
-      const marks = q.marks || "5M";
-      const is2m = (parseInt(marks, 10) || 5) <= 3 && detailLevel !== "Detailed explanation";
-      const topicHint = q.topicName || moduleName;
-      const matchTopic = (moduleTopics || []).find((t) =>
-        (t.name || "").toLowerCase().includes(topicHint.toLowerCase().slice(0, 12))
+    const origNum = String(question.originalNumber || "Q1");
+
+    // Duplicate reference resolution within same module (no redundant API spend)
+    if (question.duplicateOf) {
+      const canonical = moduleQuestions.find(
+        (mq) => String(mq.originalNumber || "").toLowerCase() === String(question.duplicateOf).toLowerCase()
       );
-      const ctxText = matchTopic?.syllabusContext || "";
-
-      const asksAlgo = /\b(?:algorithm|pseudocode|procedure|steps?)\b/i.test(qText);
-      const asksCode = /\b(?:program|code|implement(?:ation)?|write\s+a\s+(?:c|c\+\+|java|python)|function\s+for)\b/i.test(qText);
-      const asksCmp = /\b(?:compare|differentiate|distinguish|differences?\s+between|\bvs\.?\b)\b/i.test(qText);
-      const asksChar = /\b(?:characteristics?|features?|properties?|advantages?|merits?|disadvantages?|limitations?|applications?|uses?)\b/i.test(qText);
-
-      const blocks = [];
-      if (is2m) {
-        blocks.push({ heading: "1. Definition", text: `${topicHint}: ${ctxText || `Core exam concept from ${moduleName} (${subjectName}).`}` });
-        blocks.push({
-          heading: "2. Key Points",
-          points: [
-            `Core Principle: State the direct rule or function of ${topicHint}.`,
-            "Exam Example: Mention one clear real-world or textbook example in 1-2 lines."
-          ]
-        });
-      } else {
-        blocks.push({
-          heading: "1. Definition & Introduction",
-          text: `${topicHint} is an important concept under ${moduleName} in ${subjectName}. ${ctxText ? `Syllabus context: ${ctxText}` : ""}`
-        });
-        blocks.push({
-          heading: "2. Main Explanation",
-          points: [
-            `Fundamental Concept: Defines the role and working principle of ${topicHint}.`,
-            "Step-by-Step Operation: Organizes inputs, rules, and state transitions clearly.",
-            "Academic Significance: Frequently evaluated in 5-mark and 10-mark university exams."
-          ]
-        });
-        if (asksChar) {
-          blocks.push({
-            heading: "3. Characteristics / Key Points",
-            points: [
-              "Definiteness: Every rule or component has an unambiguous academic meaning.",
-              "Structure: Breaks down complex system behavior into clear logical stages.",
-              "Efficiency: Optimizes time, memory, or operational cost in practice.",
-              "Adaptability: Applies cleanly across standard university exam scenarios.",
-              "Reliability: Ensures consistent, verifiable outputs under valid constraints."
-            ]
-          });
-        }
-        if (asksCmp) {
-          blocks.push({
-            heading: "Comparison Table",
-            table: {
-              headers: ["Aspect", "Concept A", "Concept B"],
-              rows: [
-                ["Purpose", "Primary approach discussed in question", "Contrasting approach discussed in question"],
-                ["Usage", "Preferred in structured exam scenarios", "Preferred when flexibility is prioritized"]
-              ]
-            }
-          });
-        }
-        if (asksAlgo) {
-          blocks.push({
-            heading: "Algorithm",
-            points: [
-              "Input: Read the required problem inputs.",
-              "Output: Produce the verified result.",
-              `Step 1: Initialize variables and base state for ${topicHint}.`,
-              "Step 2: Repeat core processing steps until termination condition holds.",
-              "Step 3: Output the final computed answer and Stop."
-            ]
-          });
-        }
-        if (asksCode) {
-          blocks.push({
-            heading: `Program (${codingLanguage})`,
-            code: `// Connect your Google Gemini API key in AI Settings for full generated ${codingLanguage} code\n// Question: ${qText.slice(0, 85)}`,
-            sampleIo: "Sample Input: Valid exam test input\nSample Output: Expected verified output"
-          });
-        }
-        blocks.push({ heading: "Diagram", diagram: `[Input] ---> ( ${topicHint} ) ---> [Output]` });
-        blocks.push({
-          heading: "Conclusion",
-          text: "Note: Add your Google Gemini key under Profile -> AI Settings to generate full AI textbook-level answers for every question."
-        });
+      if (!canonical || !canonical.answerResult) {
+        throw new Error(`Canonical question ${question.duplicateOf} must be generated first.`);
       }
-
-      return {
+      const refItem = {
         number: origNum,
         originalNumber: origNum,
-        question: qText,
-        part: q.part || "Part B",
-        marks,
-        duplicateOf: null,
-        sourceRef: q.pageNumber ? `${q.sourceRef || "QB"} (p.${q.pageNumber})` : (q.sourceRef || "QB"),
-        answerBlocks: blocks
+        question: question.question,
+        part: question.part || "Part A",
+        marks: question.marks || "5M",
+        duplicateOf: question.duplicateOf,
+        sourceRef: question.pageNumber ? `${question.sourceRef || "QB"} (p.${question.pageNumber})` : (question.sourceRef || "QB"),
+        answerBlocks: [{ heading: "Reference", text: `Refer to ${question.duplicateOf} – Same answer.` }]
       };
-    });
-  }
+      refItem.validation = validateQaAnswer(question, refItem, moduleQuestions);
+      return { item: refItem, generatedBy: "duplicate-ref" };
+    }
 
-  async function generateQaQuestionsBatch({ uid, subjectName, module, questions, detailLevel, codingLanguage = "C", useByok = true }) {
     const KV = window.StudySpace.KeyVault;
-    const byokKey = useByok && KV ? await KV.getDecryptedGeminiKey(uid) : "";
+    const byokKey = KV ? await KV.getDecryptedGeminiKey(uid) : "";
     const selectedModel = KV ? KV.getKeyMeta(uid).model : "gemini-3.8-flash";
 
-    // Separate already-known module duplicate questions so we NEVER waste AI tokens on duplicates
-    const canonicalQs = questions.filter((q) => !q.duplicateOf);
-    const dupQs = questions.filter((q) => Boolean(q.duplicateOf));
+    if (!byokKey) {
+      throw new Error("Personal Google Gemini API key required. Go to Profile -> AI Settings to enter and test your key.");
+    }
 
-    let generatedCanonical = null;
-    let usedProvider = "source-grounded";
-    let errorDetail = "";
-
-    if (canonicalQs.length > 0 && byokKey) {
-      try {
-        const prompt = buildMasterQaPrompt({
-          subjectName,
-          moduleName: module.name,
-          questions: canonicalQs,
-          syllabusTopics: module.topics || [],
-          codingLanguage
-        });
-        const raw = await invokeGeminiDirect({ apiKey: byokKey, model: selectedModel, promptText: prompt });
-        const parsed = parseJsonFromLlm(raw);
-        if (parsed && Array.isArray(parsed.items)) {
-          generatedCanonical = parsed.items;
-          usedProvider = `byok:${selectedModel}`;
+    const singlePrompt = buildMasterQaPrompt({
+      subjectName,
+      moduleName: `${module.name}${module.moduleNumber ? ` (Module ${module.moduleNumber})` : ""}`,
+      questions: [
+        {
+          originalNumber: origNum,
+          question: question.question,
+          part: question.part || "Part B",
+          marks: question.marks || "5M",
+          hasDiagram: Boolean(question.hasDiagram),
+          answerStyle: detailLevel || "Detailed explanation"
         }
-      } catch (err) {
-        errorDetail = safeRedact(err.message || "Gemini generation error", byokKey);
-        throw new Error(errorDetail);
-      }
-    }
-
-    if (!generatedCanonical && canonicalQs.length > 0) {
-      try {
-        const res = await fetch(`${apiBaseUrl()}/api/ai/generate-content`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            activity: "qa",
-            subjectName,
-            module,
-            questions: canonicalQs,
-            detailLevel,
-            codingLanguage
-          })
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data.items)) {
-            generatedCanonical = data.items;
-            usedProvider = data.generatedBy || "backend";
-          }
-        }
-      } catch {
-        // Fallback offline
-      }
-    }
-
-    if (!generatedCanonical) {
-      generatedCanonical = clientFallbackGenerateQaItems({
-        subjectName,
-        moduleName: module.name,
-        moduleTopics: module.topics || [],
-        questions: canonicalQs,
-        detailLevel,
-        codingLanguage
-      });
-    }
-
-    const dupItems = dupQs.map((q) => ({
-      number: q.originalNumber,
-      originalNumber: q.originalNumber,
-      question: q.question,
-      part: q.part || "Part A",
-      marks: q.marks || "5M",
-      duplicateOf: q.duplicateOf,
-      sourceRef: q.pageNumber ? `${q.sourceRef || "QB"} (p.${q.pageNumber})` : (q.sourceRef || "QB"),
-      answerBlocks: [{ heading: "Reference", text: `Refer to ${q.duplicateOf} – Same answer.` }]
-    }));
-
-    const byOrig = new Map();
-    for (const item of [...generatedCanonical, ...dupItems]) {
-      byOrig.set(String(item.originalNumber || item.number), item);
-    }
-
-    const ordered = questions.map((q, idx) => {
-      const k = String(q.originalNumber || `Q${idx + 1}`);
-      const item = byOrig.get(k) || generatedCanonical[idx] || {
-        number: k,
-        originalNumber: k,
-        question: q.question,
-        part: q.part || "Part B",
-        marks: q.marks || "5M",
-        sourceRef: q.sourceRef || "QB",
-        answerBlocks: [{ heading: "Answer", text: `Concept from ${module.name}.` }]
-      };
-      item.number = k;
-      item.originalNumber = k;
-      item.validation = validateQaAnswer(q, item, questions);
-      return item;
+      ],
+      syllabusTopics: module.topics || [],
+      codingLanguage
     });
 
-    return { items: ordered, generatedBy: usedProvider };
+    const raw = await invokeGeminiDirect({
+      apiKey: byokKey,
+      model: selectedModel,
+      promptText: singlePrompt
+    });
+
+    const parsed = parseJsonFromLlm(raw);
+    const firstItem = parsed && Array.isArray(parsed.items) && parsed.items.length ? parsed.items[0] : null;
+    if (!firstItem || !Array.isArray(firstItem.answerBlocks) || firstItem.answerBlocks.length === 0) {
+      throw new Error("Gemini returned an empty or malformed JSON answer. Please retry.");
+    }
+
+    firstItem.number = origNum;
+    firstItem.originalNumber = origNum;
+    firstItem.question = question.question;
+    firstItem.part = question.part || firstItem.part || "Part B";
+    firstItem.marks = question.marks || firstItem.marks || "5M";
+    firstItem.duplicateOf = null;
+    firstItem.sourceRef = question.pageNumber
+      ? `${question.sourceRef || "QB"} (p.${question.pageNumber})`
+      : (question.sourceRef || "QB");
+    firstItem.validation = validateQaAnswer(question, firstItem, moduleQuestions);
+
+    return { item: firstItem, generatedBy: `byok:${selectedModel}` };
   }
 
   /* ============================================================================
@@ -958,8 +894,36 @@ Return ONLY valid JSON:
     const KV = window.StudySpace.KeyVault;
     const byokKey = uid && KV ? await KV.getDecryptedGeminiKey(uid) : "";
     const model = uid && KV ? KV.getKeyMeta(uid).model : "gemini-3.8-flash";
+    const hasImages = sources.some((s) => (s.pageImages || []).length > 0);
 
-    // First try server endpoint if server is running
+    // Run BYOK Gemini Vision OCR first when scanned/diagram pages exist and student provided a personal key
+    if (byokKey && hasImages) {
+      try {
+        const imgs = sources.flatMap((s) => s.pageImages || []).slice(0, 8);
+        const combinedTxt = sources.map((s) => `=== ${s.filename} ===\n${(s.text || "").slice(0, 12000)}`).join("\n\n");
+        const prompt = `Extract complete Question Bank & syllabus structure from these pages. Preserve EVERY complete original question verbatim (including continuation lines, math symbols, recurrence relations, and numbers), originalNumber (e.g. Q1), part (Part A/B/C), marks (2M/5M/10M), moduleNumber, sourceRef, and pageNumber. Do NOT invent missing parts—set "needsReview": true if any question text is cut off or depends on an unreadable figure. Return ONLY valid JSON with subjectName, subjectCode, modules, questions.\n\n${combinedTxt.slice(0, 26000)}`;
+        const raw = await invokeGeminiDirect({ apiKey: byokKey, model, promptText: prompt, imagesB64: imgs });
+        const parsed = parseJsonFromLlm(raw);
+        if (parsed && Array.isArray(parsed.modules)) {
+          parsed.questions = (parsed.questions || []).map((q) => {
+            const comp = assessQuestionCompleteness(q.question, Boolean(q.hasDiagram));
+            return {
+              ...q,
+              needsReview: Boolean(q.needsReview || comp.needsReview),
+              reviewReason: q.reviewReason || comp.reviewReason
+            };
+          });
+          const enriched = enrichQuestionsWithDuplicatesAndSummary(parsed.modules, parsed.questions || []);
+          parsed.questions = enriched.questions;
+          parsed.analysisSummary = enriched.analysisSummary;
+          parsed.extractionSource = `byok-ocr:${model}`;
+          return parsed;
+        }
+      } catch {
+        // Fall through to backend/client parser with review flags
+      }
+    }
+
     try {
       const res = await fetch(`${apiBaseUrl()}/api/ai/extract-material`, {
         method: "POST",
@@ -979,30 +943,13 @@ Return ONLY valid JSON:
       // Offline fallback below
     }
 
-    // If BYOK Gemini key exists locally and sources are scanned images or complex layout, enhance with BYOK
-    if (byokKey && sources.some((s) => (s.pageImages || []).length > 0)) {
-      try {
-        const imgs = sources.flatMap((s) => s.pageImages || []).slice(0, 6);
-        const combinedTxt = sources.map((s) => `=== ${s.filename} ===\n${(s.text || "").slice(0, 12000)}`).join("\n\n");
-        const prompt = `Extract subjectName, subjectCode, modules (with moduleNumber, name, title, topics), and questions (with originalNumber like Q1, question, part Part A/B/C, marks 2M/5M/10M, moduleNumber, sourceRef, pageNumber) from these academic materials. Return ONLY valid JSON.\n\n${combinedTxt.slice(0, 26000)}`;
-        const raw = await invokeGeminiDirect({ apiKey: byokKey, model, promptText: prompt, imagesB64: imgs });
-        const parsed = parseJsonFromLlm(raw);
-        if (parsed && Array.isArray(parsed.modules)) {
-          const enriched = enrichQuestionsWithDuplicatesAndSummary(parsed.modules, parsed.questions || []);
-          parsed.questions = enriched.questions;
-          parsed.analysisSummary = enriched.analysisSummary;
-          parsed.extractionSource = `byok:${model}`;
-          return parsed;
-        }
-      } catch {
-        // Fall through cleanly to deterministic client parser
-      }
-    }
-
     return clientFallbackExtractMaterials(sources);
   }
 
   async function generateAcademicContentViaBackend(payload) {
+    if (payload?.activity === "qa") {
+      throw new Error("Question & Answers generation requires per-question Google Gemini BYOK requests.");
+    }
     try {
       const res = await fetch(`${apiBaseUrl()}/api/ai/generate-content`, {
         method: "POST",
@@ -1011,36 +958,18 @@ Return ONLY valid JSON:
       });
       if (res.ok) return await res.json();
     } catch {
-      // Offline fallback below
+      // Offline fallback below for non-QA sections
     }
     return clientFallbackGenerateContent(payload);
   }
 
   function clientFallbackGenerateContent(payload) {
-    const { activity, subjectName, module = {}, questions = [], depth, category, detailLevel, topicId, codingLanguage = "C" } = payload;
+    const { activity, subjectName, module = {}, questions = [], depth, topicId } = payload;
     const moduleName = module.name || "Selected Module";
     const topics = Array.isArray(module.topics) ? module.topics : [];
 
     if (activity === "qa") {
-      const cat = String(category || "All Parts");
-      const filtered = questions.filter((q) => cat === "All Parts" || String(q.part || "").toLowerCase() === cat.toLowerCase());
-      const items = clientFallbackGenerateQaItems({
-        subjectName,
-        moduleName,
-        moduleTopics: topics,
-        questions: filtered,
-        detailLevel,
-        codingLanguage
-      });
-      return {
-        activity: "qa",
-        subjectName,
-        moduleName,
-        category: cat,
-        detailLevel,
-        generatedBy: "browser-offline",
-        items
-      };
+      throw new Error("No fake Q&A templates allowed. Add your Google Gemini API key in Profile -> AI Settings.");
     }
 
     if (activity === "topics") {
@@ -1169,8 +1098,9 @@ Return ONLY valid JSON:
     checkBackendHealth,
     fetchUrlViaBackend,
     testGeminiConnection,
+    assessQuestionCompleteness,
     extractMaterialsViaBackend,
-    generateQaQuestionsBatch,
+    generateSingleQaQuestionWithByok,
     validateQaAnswer,
     generateAcademicContentViaBackend,
     extractSyllabusViaBackend,

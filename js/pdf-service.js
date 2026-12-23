@@ -1,7 +1,12 @@
 /**
- * SemesterVerse – Multi-Format Academic Document Extraction Service
- * Supports PDF (with page markers + multi-column Question Bank reconstruction + scanned OCR fallback),
- * DOCX, PPTX (via JSZip), TXT, and best-effort DOC/PPT extraction cleanly in the browser.
+ * SemesterVerse – Reliable Multi-Format Document & Question Bank Extractor
+ * Fixes:
+ *  - Reconstructs multi-line Question Bank table rows cleanly WITHOUT breaking questions when right-side
+ *    Taxonomy/CO/BT columns appear on the first line.
+ *  - Detects right-hand Marks / CO / BT columns accurately and appends explicit marks where present.
+ *  - Detects pages containing embedded images/diagrams (via PDF.js getOperatorList) + captures scanned/diagram
+ *    page JPEG snapshots for Gemini Vision OCR.
+ *  - Supports PDF, DOCX, DOC, PPTX, PPT, TXT.
  */
 
 window.StudySpace = window.StudySpace || {};
@@ -48,31 +53,28 @@ window.StudySpace.PdfService = (() => {
       if ((b >= 32 && b <= 126) || b === 10 || b === 13 || b === 9) {
         current += String.fromCharCode(b);
       } else {
-        if (current.trim().length >= 5) {
-          chunks.push(current.trim());
-        }
+        if (current.trim().length >= 5) chunks.push(current.trim());
         current = "";
       }
     }
     if (current.trim().length >= 5) chunks.push(current.trim());
 
-    // Filter out binary metadata boilerplate while keeping readable sentences/headings
-    const cleaned = chunks
+    return chunks
       .join("\n")
       .split(/\r?\n/)
       .map((l) => l.replace(/\s+/g, " ").trim())
-      .filter((l) => l.length >= 4 && /[A-Za-z]{3,}/.test(l) && !/^(?:Root Entry|WordDocument|SummaryInformation|DocumentSummaryInformation|CompObj|Microsoft)/i.test(l));
-
-    return cleaned.join("\n");
+      .filter((l) => l.length >= 4 && /[A-Za-z]{3,}/.test(l) && !/^(?:Root Entry|WordDocument|SummaryInformation|DocumentSummaryInformation|CompObj|Microsoft)/i.test(l))
+      .join("\n");
   }
 
   async function extractDocxContent(file) {
     const arrayBuffer = await file.arrayBuffer();
     if (!window.JSZip) {
       return {
-        text: await extractBinaryPrintableStrings(arrayBuffer),
+        text: extractBinaryPrintableStrings(arrayBuffer),
         pageCount: 1,
         pageImages: [],
+        diagramPages: [],
         isScanned: false,
         format: "docx"
       };
@@ -80,7 +82,7 @@ window.StudySpace.PdfService = (() => {
     const zip = await window.JSZip.loadAsync(arrayBuffer);
     const docEntry = zip.file("word/document.xml");
     if (!docEntry) {
-      return { text: "", pageCount: 1, pageImages: [], isScanned: false, format: "docx" };
+      return { text: "", pageCount: 1, pageImages: [], diagramPages: [], isScanned: false, format: "docx" };
     }
     const xml = await docEntry.async("string");
     const text = extractXmlParagraphs(xml);
@@ -88,6 +90,7 @@ window.StudySpace.PdfService = (() => {
       text: `=== Page 1 ===\n${text}`,
       pageCount: Math.max(1, Math.ceil(text.length / 2600)),
       pageImages: [],
+      diagramPages: [],
       isScanned: false,
       format: "docx"
     };
@@ -97,9 +100,10 @@ window.StudySpace.PdfService = (() => {
     const arrayBuffer = await file.arrayBuffer();
     if (!window.JSZip) {
       return {
-        text: await extractBinaryPrintableStrings(arrayBuffer),
+        text: extractBinaryPrintableStrings(arrayBuffer),
         pageCount: 1,
         pageImages: [],
+        diagramPages: [],
         isScanned: false,
         format: "pptx"
       };
@@ -117,17 +121,42 @@ window.StudySpace.PdfService = (() => {
     for (let i = 0; i < slideFiles.length; i++) {
       const xml = await zip.file(slideFiles[i]).async("string");
       const slideText = extractXmlParagraphs(xml);
-      if (slideText) {
-        pages.push(`=== Page ${i + 1} ===\n${slideText}`);
-      }
+      if (slideText) pages.push(`=== Page ${i + 1} ===\n${slideText}`);
     }
     return {
       text: pages.join("\n"),
       pageCount: Math.max(1, slideFiles.length),
       pageImages: [],
+      diagramPages: [],
       isScanned: false,
       format: "pptx"
     };
+  }
+
+  async function renderPageToJpeg(page) {
+    const viewport = page.getViewport({ scale: 1.45 });
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    return canvas.toDataURL("image/jpeg", 0.8);
+  }
+
+  async function detectPageHasGraphics(page, pdfjsLib) {
+    try {
+      const opList = await page.getOperatorList();
+      const OPS = pdfjsLib.OPS || {};
+      let imageOps = 0;
+      for (const fn of opList.fnArray || []) {
+        if (fn === OPS.paintImageXObject || fn === OPS.paintInlineImageXObject || fn === OPS.paintImageMaskXObject) {
+          imageOps += 1;
+        }
+      }
+      return imageOps > 0;
+    } catch {
+      return false;
+    }
   }
 
   async function extractPdfFromArrayBuffer(arrayBuffer, fallbackFile) {
@@ -139,6 +168,7 @@ window.StudySpace.PdfService = (() => {
         text: fallbackText,
         pageCount: 1,
         pageImages: [],
+        diagramPages: [],
         isScanned: false,
         format: "pdf"
       };
@@ -153,27 +183,34 @@ window.StudySpace.PdfService = (() => {
     const pdf = await loadingTask.promise;
 
     const pageTexts = [];
+    const scannedPageNums = [];
+    const diagramPages = [];
+
     for (let p = 1; p <= pdf.numPages; p++) {
       const page = await pdf.getPage(p);
       const content = await page.getTextContent();
+      const hasGraphic = await detectPageHasGraphics(page, pdfjsLib);
+      if (hasGraphic) diagramPages.push(p);
 
       const items = content.items
         .filter((it) => it.str && it.str.trim())
         .map((it) => ({
           str: it.str.trim(),
           x: it.transform ? it.transform[4] : 0,
-          y: it.transform ? Math.round(it.transform[5]) : 0
+          y: it.transform ? Math.round(it.transform[5]) : 0,
+          w: it.width || 0
         }));
 
-      const taxMatches = items.filter((it) =>
-        /^(?:Taxonomy|Understand|Remember|Apply|Analyze|Evaluate|Create)$/i.test(it.str)
+      // Identify right-side Taxonomy / CO / Marks metadata column X cutoff cleanly
+      const metaHeaderTokens = items.filter((it) =>
+        /^(?:Taxonomy|BTL|Blooms?|Understand|Remember|Apply|Analyze|Evaluate|Create|Course\s+Outcome|CO\s*\d+)$/i.test(it.str)
       );
-      let questionColCutoff = null;
-      if (taxMatches.length >= 2) {
-        const xs = taxMatches.map((it) => it.x).sort((a, b) => a - b);
-        const medianTaxX = xs[Math.floor(xs.length / 2)];
-        if (medianTaxX > 180) {
-          questionColCutoff = medianTaxX - 10;
+      let rightMetaCutoff = null;
+      if (metaHeaderTokens.length >= 2) {
+        const xs = metaHeaderTokens.map((it) => it.x).sort((a, b) => a - b);
+        const medianX = xs[Math.floor(xs.length / 2)];
+        if (medianX > 260) {
+          rightMetaCutoff = medianX - 12;
         }
       }
 
@@ -193,46 +230,55 @@ window.StudySpace.PdfService = (() => {
         row.items.sort((a, b) => a.x - b.x);
         const fullLine = row.items.map((it) => it.str).join(" ").trim();
 
-        if (/^(?:MODULE|UNIT|CHAPTER|PART\s+[A-C]|Course\s+Title|Course\s+Code|Subject|QUESTION\s+BANK)/i.test(fullLine)) {
+        // Keep section headings & headers intact
+        if (/^(?:MODULE|UNIT|CHAPTER|PART\s+[A-C]|SECTION\s+[A-C]|Course\s+Title|Course\s+Code|Subject|QUESTION\s+BANK)/i.test(fullLine)) {
           lines.push(fullLine);
           continue;
         }
 
-        if (questionColCutoff !== null) {
-          const leftText = row.items
-            .filter((it) => it.x < questionColCutoff)
-            .map((it) => it.str)
-            .join(" ")
-            .trim();
-          const hasTaxMarker = row.items.some(
-            (it) => it.x >= questionColCutoff && /^(?:Understand|Remember|Apply|Analyze|Evaluate|Create)$/i.test(it.str)
-          );
-          if (leftText) lines.push(leftText);
-          if (hasTaxMarker) lines.push("Understand");
+        if (rightMetaCutoff !== null) {
+          const leftItems = row.items.filter((it) => it.x < rightMetaCutoff);
+          const rightItems = row.items.filter((it) => it.x >= rightMetaCutoff);
+
+          const leftText = leftItems.map((it) => it.str).join(" ").trim();
+          const rightText = rightItems.map((it) => it.str).join(" ").trim();
+
+          // Extract marks badge from right metadata columns if present (e.g. "5M", "[10]", "5 Marks", or numeric Marks column)
+          let rightMarksTag = "";
+          const rm = rightText.match(/\b(\d{1,2})\s*(?:M|Marks?)\b/i) || (/^(?:[235]|10)$/.test(rightText) ? [rightText, rightText] : null);
+          if (rm) {
+            rightMarksTag = ` (${rm[1]}M)`;
+          }
+
+          if (leftText) {
+            // Do NOT emit standalone Taxonomy words like "Understand" mid-question!
+            lines.push(`${leftText}${rightMarksTag}`);
+          }
         } else {
-          lines.push(fullLine);
+          // Even without explicit right column, strip standalone trailing Bloom taxonomy word on a question row
+          const cleanedLine = fullLine.replace(/\s+(?:Understand|Remember|Apply|Analyze|Evaluate|Create)(?:\s+CO\d+)?$/i, "").trim();
+          if (cleanedLine) lines.push(cleanedLine);
         }
       }
 
-      pageTexts.push(`=== Page ${p} ===\n${lines.filter(Boolean).join("\n")}`);
+      const pageBody = lines.filter(Boolean).join("\n");
+      if (pageBody.trim().length < 60) {
+        scannedPageNums.push(p);
+      }
+      pageTexts.push(`=== Page ${p} ===${hasGraphic ? "\n[Page contains embedded diagram/image]" : ""}\n${pageBody}`);
     }
 
-    const rawBody = pageTexts.map((t) => t.replace(/^=== Page \d+ ===\n?/, "")).join("\n").trim();
+    const rawBody = pageTexts.map((t) => t.replace(/^=== Page \d+ ===(?:\n\[Page contains embedded diagram\/image\])?\n?/i, "")).join("\n").trim();
     const combinedText = pageTexts.join("\n").trim();
-    const isScanned = rawBody.length < 120;
+    const isScanned = rawBody.length < 120 || scannedPageNums.length > 0;
     const pageImages = [];
 
     if (isScanned) {
-      const limit = Math.min(pdf.numPages, 4);
-      for (let p = 1; p <= limit; p++) {
-        const page = await pdf.getPage(p);
-        const viewport = page.getViewport({ scale: 1.4 });
-        const canvas = document.createElement("canvas");
-        const ctx = canvas.getContext("2d");
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        await page.render({ canvasContext: ctx, viewport }).promise;
-        pageImages.push(canvas.toDataURL("image/jpeg", 0.78));
+      const targetPages = scannedPageNums.length ? scannedPageNums.slice(0, 8) : Array.from({ length: Math.min(pdf.numPages, 6) }, (_, i) => i + 1);
+      for (const pNum of targetPages) {
+        const page = await pdf.getPage(pNum);
+        const jpeg = await renderPageToJpeg(page);
+        pageImages.push({ pageNumber: pNum, dataUrl: jpeg });
       }
     }
 
@@ -240,6 +286,7 @@ window.StudySpace.PdfService = (() => {
       text: combinedText,
       pageCount: pdf.numPages,
       pageImages,
+      diagramPages,
       isScanned,
       format: "pdf"
     };
@@ -255,34 +302,28 @@ window.StudySpace.PdfService = (() => {
     if (!SUPPORTED_EXTS.has(ext)) {
       throw new Error(`Unsupported file format ".${ext || "unknown"}". Supported formats: PDF, DOCX, DOC, PPTX, PPT, TXT.`);
     }
-
-    if (ext === "pdf") {
-      return extractPdfContent(file);
-    }
-    if (ext === "docx") {
-      return extractDocxContent(file);
-    }
-    if (ext === "pptx") {
-      return extractPptxContent(file);
-    }
+    if (ext === "pdf") return extractPdfContent(file);
+    if (ext === "docx") return extractDocxContent(file);
+    if (ext === "pptx") return extractPptxContent(file);
     if (ext === "txt") {
       const rawText = await file.text();
       return {
         text: `=== Page 1 ===\n${rawText.trim()}`,
         pageCount: Math.max(1, Math.ceil(rawText.length / 2600)),
         pageImages: [],
+        diagramPages: [],
         isScanned: false,
         format: "txt"
       };
     }
 
-    // Legacy binary .doc / .ppt best-effort extraction
     const arrayBuffer = await file.arrayBuffer();
     const extracted = extractBinaryPrintableStrings(arrayBuffer);
     return {
       text: extracted ? `=== Page 1 ===\n${extracted}` : "",
       pageCount: 1,
       pageImages: [],
+      diagramPages: [],
       isScanned: false,
       format: ext
     };
@@ -291,9 +332,7 @@ window.StudySpace.PdfService = (() => {
   function base64ToBlob(base64, mimeType = "application/pdf") {
     const bin = atob(base64);
     const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) {
-      bytes[i] = bin.charCodeAt(i);
-    }
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     return new Blob([bytes], { type: mimeType });
   }
 

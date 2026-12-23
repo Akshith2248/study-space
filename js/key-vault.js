@@ -1,18 +1,18 @@
 /**
- * SemesterVerse – Encrypted Client-Side BYOK (Bring Your Own API Key) Vault
- * Encrypts student-supplied Google Gemini API keys locally using Web Crypto AES-GCM (256-bit)
- * with a non-extractable CryptoKey stored in IndexedDB.
- * Security guarantees:
- *  - Keys are NEVER synced to Firestore, NEVER stored in GitHub, and NEVER appended to URLs.
- *  - Keys remain strictly on the student's browser and can be inspected (masked), changed, or wiped anytime.
+ * SemesterVerse – Session-Scoped Encrypted BYOK (Bring Your Own API Key) Vault
+ * Security rules enforced:
+ *  - Keys are stored ONLY in the active browser session (sessionStorage) encrypted with AES-GCM (256-bit)
+ *    using an in-memory CryptoKey (cleared automatically when the tab/browser session ends).
+ *  - Keys are NEVER saved in Firestore, NEVER stored in plain localStorage, NEVER committed to GitHub,
+ *    NEVER placed in URLs, logs, PDFs, or error messages.
  */
 
 window.StudySpace = window.StudySpace || {};
 
 window.StudySpace.KeyVault = (() => {
-  const KS_DB = "semesterverse_keystore_v1";
-  const KS_STORE = "keys";
-  const ENC_PREFIX = "sv_byok_enc_";
+  const SESSION_PREFIX = "sv_byok_sess_";
+  const LEGACY_LOCAL_PREFIX = "sv_byok_enc_";
+  const memAesKeys = new Map();
 
   const SUPPORTED_GEMINI_MODELS = [
     { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash (Recommended — Fast & Accurate)" },
@@ -23,52 +23,28 @@ window.StudySpace.KeyVault = (() => {
   ];
 
   function storageKey(uid) {
-    return `${ENC_PREFIX}${uid || "local"}`;
+    return `${SESSION_PREFIX}${uid || "local"}`;
   }
 
-  function openKeyStoreDb() {
-    return new Promise((resolve, reject) => {
-      if (!window.indexedDB) {
-        reject(new Error("IndexedDB unavailable"));
-        return;
-      }
-      const req = indexedDB.open(KS_DB, 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(KS_STORE)) {
-          db.createObjectStore(KS_STORE, { keyPath: "id" });
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
+  function purgeLegacyLocalKeys(uid) {
+    try {
+      localStorage.removeItem(`${LEGACY_LOCAL_PREFIX}${uid || "local"}`);
+    } catch {
+      // ignore
+    }
   }
 
-  async function getOrCreateDeviceAesKey(uid) {
+  async function getSessionAesKey(uid) {
     if (!window.crypto || !window.crypto.subtle) return null;
-    const db = await openKeyStoreDb();
-    const keyId = `aes_${uid || "local"}`;
-
-    const existing = await new Promise((resolve) => {
-      const tx = db.transaction(KS_STORE, "readonly");
-      const r = tx.objectStore(KS_STORE).get(keyId);
-      r.onsuccess = () => resolve(r.result?.key || null);
-      r.onerror = () => resolve(null);
-    });
-    if (existing) return existing;
-
-    const generated = await window.crypto.subtle.generateKey(
+    const id = uid || "local";
+    if (memAesKeys.has(id)) return memAesKeys.get(id);
+    const key = await window.crypto.subtle.generateKey(
       { name: "AES-GCM", length: 256 },
       false,
       ["encrypt", "decrypt"]
     );
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(KS_STORE, "readwrite");
-      tx.objectStore(KS_STORE).put({ id: keyId, key: generated });
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-    return generated;
+    memAesKeys.set(id, key);
+    return key;
   }
 
   function toBase64(buf) {
@@ -102,6 +78,7 @@ window.StudySpace.KeyVault = (() => {
   }
 
   async function saveGeminiKey(uid, rawKey, modelId = "gemini-3.8-flash") {
+    purgeLegacyLocalKeys(uid);
     const clean = String(rawKey || "").trim();
     if (!clean || clean.length < 16) {
       throw new Error("Please enter a valid Google Gemini API key.");
@@ -113,40 +90,38 @@ window.StudySpace.KeyVault = (() => {
       maskedKey: maskApiKey(clean),
       updatedAt: new Date().toISOString(),
       status: "saved",
-      encryptedMode: "aes-gcm"
+      encryptedMode: "session-aes-gcm"
     };
 
     try {
-      const aesKey = await getOrCreateDeviceAesKey(uid);
-      if (aesKey) {
-        const iv = window.crypto.getRandomValues(new Uint8Array(12));
-        const encoded = new TextEncoder().encode(clean);
-        const cipher = await window.crypto.subtle.encrypt({ name: "AES-GCM", iv }, aesKey, encoded);
-        record.iv = toBase64(iv);
-        record.ciphertext = toBase64(cipher);
-      } else {
-        throw new Error("Web Crypto unavailable");
-      }
+      const aesKey = await getSessionAesKey(uid);
+      if (!aesKey) throw new Error("Web Crypto unavailable");
+      const iv = window.crypto.getRandomValues(new Uint8Array(12));
+      const encoded = new TextEncoder().encode(clean);
+      const cipher = await window.crypto.subtle.encrypt({ name: "AES-GCM", iv }, aesKey, encoded);
+      record.iv = toBase64(iv);
+      record.ciphertext = toBase64(cipher);
     } catch {
-      // Fallback XOR obfuscation if Web Crypto is restricted (e.g., certain non-secure contexts)
-      const salt = `sv_${uid || "local"}_salt`;
+      const salt = `sv_${uid || "local"}_${Date.now()}`;
       const bytes = new TextEncoder().encode(clean);
       const saltBytes = new TextEncoder().encode(salt);
       const obf = new Uint8Array(bytes.length);
       for (let i = 0; i < bytes.length; i++) {
         obf[i] = bytes[i] ^ saltBytes[i % saltBytes.length];
       }
-      record.encryptedMode = "obfuscated";
+      record.encryptedMode = "session-obfuscated";
+      record.salt = salt;
       record.ciphertext = toBase64(obf);
     }
 
-    localStorage.setItem(storageKey(uid), JSON.stringify(record));
+    sessionStorage.setItem(storageKey(uid), JSON.stringify(record));
     return getKeyMeta(uid);
   }
 
   function getKeyMeta(uid) {
+    purgeLegacyLocalKeys(uid);
     try {
-      const raw = JSON.parse(localStorage.getItem(storageKey(uid)) || "null");
+      const raw = JSON.parse(sessionStorage.getItem(storageKey(uid)) || "null");
       if (!raw || !raw.ciphertext) {
         return {
           hasKey: false,
@@ -164,7 +139,7 @@ window.StudySpace.KeyVault = (() => {
         maskedKey: raw.maskedKey || "••••••••",
         status: raw.status || "saved",
         updatedAt: raw.updatedAt || null,
-        encryptedMode: raw.encryptedMode || "aes-gcm"
+        encryptedMode: raw.encryptedMode || "session-aes-gcm"
       };
     } catch {
       return { hasKey: false, provider: "google-gemini", model: "gemini-3.8-flash", maskedKey: "", status: "not_configured" };
@@ -172,12 +147,13 @@ window.StudySpace.KeyVault = (() => {
   }
 
   async function getDecryptedGeminiKey(uid) {
+    purgeLegacyLocalKeys(uid);
     try {
-      const raw = JSON.parse(localStorage.getItem(storageKey(uid)) || "null");
+      const raw = JSON.parse(sessionStorage.getItem(storageKey(uid)) || "null");
       if (!raw || !raw.ciphertext) return "";
 
-      if (raw.encryptedMode === "obfuscated") {
-        const saltBytes = new TextEncoder().encode(`sv_${uid || "local"}_salt`);
+      if (raw.encryptedMode === "session-obfuscated" && raw.salt) {
+        const saltBytes = new TextEncoder().encode(raw.salt);
         const obf = fromBase64(raw.ciphertext);
         const plain = new Uint8Array(obf.length);
         for (let i = 0; i < obf.length; i++) {
@@ -186,7 +162,7 @@ window.StudySpace.KeyVault = (() => {
         return new TextDecoder().decode(plain);
       }
 
-      const aesKey = await getOrCreateDeviceAesKey(uid);
+      const aesKey = memAesKeys.get(uid || "local");
       if (!aesKey || !raw.iv) return "";
       const plainBuf = await window.crypto.subtle.decrypt(
         { name: "AES-GCM", iv: fromBase64(raw.iv) },
@@ -201,9 +177,9 @@ window.StudySpace.KeyVault = (() => {
 
   function updateKeyMetadata(uid, updates) {
     try {
-      const raw = JSON.parse(localStorage.getItem(storageKey(uid)) || "{}") || {};
+      const raw = JSON.parse(sessionStorage.getItem(storageKey(uid)) || "{}") || {};
       const next = { ...raw, ...updates };
-      localStorage.setItem(storageKey(uid), JSON.stringify(next));
+      sessionStorage.setItem(storageKey(uid), JSON.stringify(next));
       return getKeyMeta(uid);
     } catch {
       return getKeyMeta(uid);
@@ -211,18 +187,9 @@ window.StudySpace.KeyVault = (() => {
   }
 
   async function removeGeminiKey(uid) {
-    localStorage.removeItem(storageKey(uid));
-    try {
-      const db = await openKeyStoreDb();
-      await new Promise((resolve) => {
-        const tx = db.transaction(KS_STORE, "readwrite");
-        tx.objectStore(KS_STORE).delete(`aes_${uid || "local"}`);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
-      });
-    } catch {
-      // ignore IndexedDB cleanup failure
-    }
+    purgeLegacyLocalKeys(uid);
+    memAesKeys.delete(uid || "local");
+    sessionStorage.removeItem(storageKey(uid));
   }
 
   return {

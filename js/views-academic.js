@@ -22,6 +22,7 @@ window.StudySpace.ViewsAcademic = (() => {
   } = window.StudySpace.Data;
   const { extractDocumentContent, extractFromBase64Pdf } = window.StudySpace.PdfService;
   const {
+    assessQuestionCompleteness,
     buildChatGptLearningPrompt,
     buildChatGptUrl,
     extractMaterialsViaBackend,
@@ -482,27 +483,23 @@ window.StudySpace.ViewsAcademic = (() => {
       rawExcerpt: m.rawExcerpt || "",
       questionCount: m.questionCount || 0
     }));
-    const questions = analysis.questions || [];
+    const questions = (analysis.questions || []).map((q) => ({ ...q }));
     const dupFiles = analysis.duplicateFiles || [];
-    const summary = analysis.analysisSummary || {
+    const computeSummary = () => ({
       totalModules: modules.length,
       totalQuestions: questions.length,
-      marksDistribution: questions.reduce((acc, q) => {
-        const mk = q.marks || "5M";
-        acc[mk] = (acc[mk] || 0) + 1;
-        return acc;
-      }, {}),
+      needsReviewCount: questions.filter((q) => Boolean(q.needsReview)).length,
       similarQuestionsCount: questions.filter((q) => Boolean(q.duplicateOf)).length
-    };
-    const marksDistLabel = Object.entries(summary.marksDistribution || {})
-      .map(([k, v]) => `${k}: ${v}`)
-      .join(" • ") || "None";
+    });
 
     const drawReview = () => {
+      const summary = computeSummary();
+      const reviewQuestions = questions.map((q, qi) => ({ q, qi })).filter(({ q }) => Boolean(q.needsReview));
+
       openModal(`
         <div class="modal-header">
           <div>
-            <h3>Question Bank &amp; Material Analysis</h3>
+            <h3>Question Bank &amp; Material Review</h3>
           </div>
           <button type="button" class="icon-btn" id="arClose">✕</button>
         </div>
@@ -510,19 +507,19 @@ window.StudySpace.ViewsAcademic = (() => {
         <div class="sv-analysis-summary-grid">
           <div class="sv-summary-stat">
             <span>Total Modules</span>
-            <strong>${modules.length}</strong>
+            <strong>${summary.totalModules}</strong>
           </div>
           <div class="sv-summary-stat">
             <span>Total Questions</span>
-            <strong>${questions.length}</strong>
+            <strong>${summary.totalQuestions}</strong>
           </div>
           <div class="sv-summary-stat">
-            <span>Marks Distribution</span>
-            <strong style="font-size: 0.85rem;">${esc(marksDistLabel)}</strong>
+            <span>Needs Review</span>
+            <strong style="color: ${summary.needsReviewCount ? "var(--yellow-accent)" : "var(--green-accent)"};">${summary.needsReviewCount}</strong>
           </div>
           <div class="sv-summary-stat">
             <span>Similar Questions</span>
-            <strong>${summary.similarQuestionsCount || 0}</strong>
+            <strong>${summary.similarQuestionsCount}</strong>
           </div>
         </div>
 
@@ -553,7 +550,7 @@ window.StudySpace.ViewsAcademic = (() => {
           <button type="button" class="btn btn-soft-blue btn-sm" id="arAddModBtn">+ Add Module</button>
         </div>
 
-        <div style="max-height: 44vh; overflow-y: auto; padding-right: 4px;">
+        <div style="max-height: 26vh; overflow-y: auto; padding-right: 4px; margin-bottom: 12px;">
           ${
             modules.length === 0
               ? `<div class="empty-state" style="padding: 18px;"><p>No modules detected automatically from headings. Click "+ Add Module" to define your module structure cleanly.</p></div>`
@@ -581,6 +578,29 @@ window.StudySpace.ViewsAcademic = (() => {
           }
         </div>
 
+        ${
+          reviewQuestions.length > 0
+            ? `<div style="margin-bottom: 12px;">
+                <strong style="font-size: 0.88rem; color: var(--yellow-accent);">Questions Flagged Needs Review (${reviewQuestions.length}) — Complete or verify wording before AI generation:</strong>
+                <div style="max-height: 20vh; overflow-y: auto; margin-top: 8px; display: flex; flex-direction: column; gap: 8px;">
+                  ${reviewQuestions
+                    .map(
+                      ({ q, qi }) => `
+                    <div class="sv-analysis-mod" style="border-color: var(--yellow-mid); background: var(--yellow-bg); margin-bottom: 0;">
+                      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 0.78rem;">
+                        <span><strong>${esc(q.originalNumber || "Q")}</strong> • Module ${esc(q.moduleNumber)} • ${esc(q.marks || "5M")} • Page ${esc(q.pageNumber || 1)}</span>
+                        <span class="badge badge-medium">Needs Review</span>
+                      </div>
+                      <textarea class="textarea-control" rows="2" data-ar-editq="${qi}">${esc(q.question)}</textarea>
+                      ${q.reviewReason ? `<div style="font-size: 0.75rem; color: var(--yellow-accent); margin-top: 4px;">${esc(q.reviewReason)}</div>` : ""}
+                    </div>`
+                    )
+                    .join("")}
+                </div>
+              </div>`
+            : ""
+        }
+
         <div class="modal-actions">
           <button type="button" class="btn btn-secondary" id="arCancel">Cancel</button>
           <button type="button" class="btn btn-primary" id="arSaveBtn">Save Structured Subject</button>
@@ -589,6 +609,16 @@ window.StudySpace.ViewsAcademic = (() => {
 
       document.getElementById("arClose").onclick = closeModal;
       document.getElementById("arCancel").onclick = closeModal;
+
+      document.querySelectorAll("[data-ar-editq]").forEach((ta) => {
+        ta.oninput = () => {
+          const qi = Number(ta.dataset.arEditq);
+          questions[qi].question = ta.value;
+          const comp = assessQuestionCompleteness(ta.value, Boolean(questions[qi].hasDiagram));
+          questions[qi].needsReview = comp.needsReview;
+          questions[qi].reviewReason = comp.reviewReason;
+        };
+      });
 
       document.querySelectorAll("[data-ar-mnum]").forEach((inp) => {
         inp.oninput = () => {
@@ -730,6 +760,9 @@ window.StudySpace.ViewsAcademic = (() => {
               marks: q.marks || "5M",
               sourceRef: q.sourceRef || "",
               pageNumber: q.pageNumber || null,
+              hasDiagram: Boolean(q.hasDiagram),
+              needsReview: Boolean(q.needsReview),
+              reviewReason: q.reviewReason || "",
               frequency: q.frequency || 1,
               answerResult: null
             });
