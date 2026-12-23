@@ -798,11 +798,27 @@ window.StudySpace.AiService = (() => {
     if (stripped.length < 15 || words.length < 3) {
       return { needsReview: true, reviewReason: "Extracted text is too short or truncated; verify full wording from PDF." };
     }
-    const danglingMatch = stripped.match(/\b(of|on|in|for|to|at|by|from|with|using|into|and|or|the|a|an|between|among|following|merge|steps|given|below|shown|sort|search|tree|graph)\s*$/i);
-    if (danglingMatch) {
+    const openParen = (stripped.match(/\(/g) || []).length;
+    const closeParen = (stripped.match(/\)/g) || []).length;
+    const openBrk = (stripped.match(/\[/g) || []).length;
+    const closeBrk = (stripped.match(/\]/g) || []).length;
+    if (openParen > closeParen || openBrk > closeBrk) {
+      return { needsReview: true, reviewReason: "Extracted text has unclosed brackets; verify continuation lines or page breaks." };
+    }
+
+    const danglingMatch = stripped.match(
+      /\b(of|on|in|for|to|at|by|from|with|using|into|and|or|the|a|an|between|among|following|merge|steps|given|below|shown|sort|search|tree|graph|various|several|different|respective|asymptotic|priori|posteriori|advantages|disadvantages|characteristics|properties|features|applications|limitations|types|kinds|methods|techniques)\s*$/i
+    );
+    if (danglingMatch && !clean.trim().endsWith("?")) {
       return {
         needsReview: true,
-        reviewReason: `Ends abruptly with '${danglingMatch[1]}'. Complete the missing expression, data, or diagram reference.`
+        reviewReason: `Ends abruptly with '${danglingMatch[1]}'. Verify continuation across PDF lines/pages.`
+      };
+    }
+    if (/\b(?:distinguish|differentiate|compare)\s+between\b/i.test(stripped) && !/\b(?:and|vs\.?|versus)\b|&/i.test(stripped)) {
+      return {
+        needsReview: true,
+        reviewReason: "Comparison question is missing the second concept ('... and ...'). Verify full wording from PDF."
       };
     }
     const asksFollowing = /\b(?:the\s+following|given\s+below|as\s+shown|solve\s+these|following\s+recurrence|following\s+data)\b/i.test(stripped);
@@ -853,13 +869,15 @@ window.StudySpace.AiService = (() => {
     const partRe = /^(?:PART|SECTION)\s+([A-C])\b/i;
     const rowRe = /^(?:Q\.?\s*)?(\d{1,2}(?:\s*\([a-z]\)|[a-z])?)(?:[.)]\s*|\s+)(.*)$/i;
     const taxRe = /^(?:Understand|Remember|Apply|Analyze|Evaluate|Create)\b/i;
-    const rubRe = /^(?:Learner\s+to\s+recal+|The\s+learner\s+|Learners\s+|CO\s*\d+|Page\s+\d+|Q\.?\s*No\b)/i;
+    const rubRe = /^(?:Learner\s+to\s+recal+|The\s+learner\s+|Learners\s+)/i;
+    const skipHeaderRe = /^(?:CO\s*\d+|Page\s+\d+(?:\s+of\s+\d+)?|Q\.?\s*No\.?\b|S\.?\s*No\.?\b|Question(?:s)?\s+(?:Taxonomy|BTL|CO|Marks)|Course\s+Coordinator|HOD\b)/i;
 
     const modulesMap = new Map();
     const questions = [];
     let currentMod = null;
     let currentPart = "Part A";
     let currentPage = 1;
+    let qStartPage = 1;
     let pageHasDiagram = false;
     let currentQInt = 0;
     let qBuf = [];
@@ -919,6 +937,7 @@ window.StudySpace.AiService = (() => {
         : "5M";
 
       const fullQ = fullRaw.replace(/\s+(?:Understand|Remember|Apply|Analyze|Evaluate|Create)(?:\s+CO\d+)?$/i, "").trim();
+      const capturedPage = qStartPage || currentPage;
       qBuf = [];
       qNumBuf = "";
       collectingQ = false;
@@ -932,8 +951,8 @@ window.StudySpace.AiService = (() => {
           name: tName,
           importance: currentPart === "Part B" || currentPart === "Part C" ? "High" : "Medium",
           subtopics: [],
-          syllabusContext: `${fullQ} (${filename} p.${currentPage})`,
-          sourceRef: `${filename} (p.${currentPage})`
+          syllabusContext: `${fullQ} (${filename} p.${capturedPage})`,
+          sourceRef: `${filename} (p.${capturedPage})`
         });
       }
       questions.push({
@@ -945,7 +964,7 @@ window.StudySpace.AiService = (() => {
         moduleName: currentMod.name,
         topicName: tName,
         sourceRef: filename,
-        pageNumber: currentPage,
+        pageNumber: capturedPage,
         hasDiagram: pageHasDiagram,
         needsReview,
         reviewReason
@@ -1009,7 +1028,12 @@ window.StudySpace.AiService = (() => {
           // Ignore Bloom taxonomy metadata tokens without breaking continuation lines!
           continue;
         }
+        if (skipHeaderRe.test(ln)) {
+          // Skip running page footers and repeated table headers without splitting multi-page questions!
+          continue;
+        }
         if (rubRe.test(ln)) {
+          flushQ();
           inRubric = true;
           continue;
         }
@@ -1017,12 +1041,13 @@ window.StudySpace.AiService = (() => {
         const rmNum = rm ? parseInt((rm[1].match(/\d+/) || ["0"])[0], 10) : 0;
         const bufJoined = qBuf.join(" ").trim();
         const expectsSub = /(?:following|:|\bof|\bon|\bin|\bfor)\s*$/i.test(bufJoined);
-        const isMathOrSub = Boolean(rm && rm[2] && ("=".includes(rm[2]) || rm[2].includes("=") || (rmNum <= currentQInt && currentQInt >= 2 && expectsSub)));
+        const isMathOrSub = Boolean(rm && rm[2] && (rm[2].includes("=") || (rmNum <= currentQInt && currentQInt >= 2 && expectsSub)));
 
         if (rm && rmNum >= 1 && rmNum <= 60 && !isMathOrSub && (!collectingQ || inRubric || rmNum === currentQInt + 1 || (rm[2].trim() && /^[A-Z]/.test(rm[2].trim()) && !expectsSub))) {
           flushQ();
           collectingQ = true;
           inRubric = false;
+          qStartPage = currentPage;
           currentQInt = rmNum;
           qNumBuf = rm[1].replace(/\s+/g, "");
           if (rm[2].trim()) qBuf.push(rm[2].trim());
@@ -1198,8 +1223,234 @@ window.StudySpace.AiService = (() => {
   }
 
   /* ============================================================================
-     ANSWER QUALITY VALIDATION (Section 11 — 10-Point Verification)
+     QUESTION-TYPE DETECTION, MARKDOWN PARSER & STRICT ACADEMIC VALIDATION
      ============================================================================ */
+  const PROHIBITED_FILLER_PATTERNS = [
+    /the\s+primary\s+principle\s+explains/i,
+    /the\s+working\s+process\s+operates\s+through/i,
+    /connect\s+(?:your|an)\s+(?:google\s+)?(?:gemini\s+)?api\s+key/i,
+    /explains\s+the\s+(?:fundamental|core)\s+mechanism\s+behind/i,
+    /operates\s+through\s+(?:clear|generic)\s+step-by-step\s+academic\s+rules/i,
+    /\[\s*input\s*\]\s*->\s*\[\s*(?:process|working)\s*\]\s*->\s*\[\s*output\s*\]/i
+  ];
+
+  function detectQuestionType(qText) {
+    const q = String(qText || "").trim();
+    const needsDiagram = /\b(?:diagram|flowchart|draw|sketch|architecture|tree|graph|block\s+diagram|illustrate)\b/i.test(q);
+    if (/\b(?:write\s+(?:a|an)\s+(?:[a-z+]+\s+)?program|implement(?:ation)?\s+(?:in|using)|code\s+(?:for|to))\b/i.test(q)) {
+      return { type: "Program", needsDiagram };
+    }
+    if (/\b(?:write\s+(?:an?\s+)?algorithm|algorithm\s+(?:for|to)|pseudocode)\b/i.test(q)) {
+      return { type: "Algorithm", needsDiagram };
+    }
+    if (/\b(?:solve|calculate|compute|evaluate|find\s+the\s+(?:value|time|complexity|recurrence|optimal)|trace|dry\s+run|sort\s+the\s+(?:following|numbers|array))\b/i.test(q) || /T\(\s*n\s*\)\s*=/.test(q)) {
+      return { type: "Numerical", needsDiagram };
+    }
+    if (/\b(?:differentiate|distinguish|compare|contrast|differences?\s+between|comparison)\b/i.test(q)) {
+      return { type: "Differentiate", needsDiagram };
+    }
+    if (/\b(?:advantages|disadvantages|merits|demerits|pros\s+and\s+cons|limitations|benefits)\b/i.test(q)) {
+      return { type: "Advantages", needsDiagram };
+    }
+    if (/^(?:what\s+is|define|state\s+the\s+definition)\b/i.test(q)) {
+      return { type: "Definition", needsDiagram };
+    }
+    return { type: "Explain", needsDiagram };
+  }
+
+  function parseMarkdownQaAnswer(rawText, questionObj) {
+    const raw = String(rawText || "").trim();
+    if (!raw) return null;
+
+    // Backward-compatible unwrap only if Gemini returned clean JSON despite Markdown prompt
+    if (raw.startsWith("{") || /^```json\b/i.test(raw)) {
+      const maybeJson = parseJsonFromLlm(raw);
+      if (maybeJson && Array.isArray(maybeJson.items) && maybeJson.items[0]?.answerBlocks?.length) {
+        return {
+          ...maybeJson.items[0],
+          answerMarkdown: raw
+        };
+      }
+    }
+
+    const lines = raw.split(/\r?\n/);
+    const blocks = [];
+    let currentBlock = null;
+
+    const pushBlock = () => {
+      if (!currentBlock) return;
+      if (currentBlock.text) currentBlock.text = currentBlock.text.trim();
+      if (
+        currentBlock.text ||
+        (currentBlock.points && currentBlock.points.length) ||
+        currentBlock.code ||
+        currentBlock.diagram ||
+        currentBlock.table
+      ) {
+        blocks.push(currentBlock);
+      }
+      currentBlock = null;
+    };
+
+    const ensureBlock = (heading = "Explanation") => {
+      if (!currentBlock) {
+        currentBlock = { heading, text: "", points: [] };
+      }
+      return currentBlock;
+    };
+
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+
+      // Fenced code or diagram blocks
+      const fenceStart = trimmed.match(/^```([a-zA-Z0-9_+#-]*)\s*$/);
+      if (fenceStart) {
+        const lang = (fenceStart[1] || "").toLowerCase();
+        const codeLines = [];
+        i += 1;
+        while (i < lines.length && !/^```\s*$/.test(lines[i].trim())) {
+          codeLines.push(lines[i]);
+          i += 1;
+        }
+        i += 1;
+        const blockContent = codeLines.join("\n").trim();
+        if (blockContent) {
+          if (lang === "diagram" || lang === "ascii" || (/^\s*[+|\-\[\]()]/.test(blockContent) && !/[;{}]/.test(blockContent))) {
+            pushBlock();
+            blocks.push({ heading: "Diagram", diagram: blockContent });
+          } else {
+            const target = ensureBlock("Program");
+            if (target.code) {
+              pushBlock();
+              blocks.push({ heading: "Program", code: blockContent });
+            } else {
+              target.code = blockContent;
+            }
+          }
+        }
+        continue;
+      }
+
+      // Markdown heading (skip repeating top-level Q# header line if present)
+      const headMatch = trimmed.match(/^#{1,4}\s+(.+)$/);
+      if (headMatch) {
+        const hText = headMatch[1].replace(/\*\*/g, "").trim();
+        if (/^(?:Q\.?\s*\d+[:.\s]|Question\s*\d+[:.\s])/i.test(hText) && blocks.length === 0 && !currentBlock) {
+          i += 1;
+          continue;
+        }
+        pushBlock();
+        currentBlock = { heading: hText.replace(/:$/, ""), text: "", points: [] };
+        i += 1;
+        continue;
+      }
+
+      // Markdown table: header | sep | rows
+      if (trimmed.includes("|") && i + 1 < lines.length && /^\s*\|?\s*[:\-]+\s*\|/.test(lines[i + 1].trim())) {
+        const splitRow = (r) =>
+          r
+            .trim()
+            .replace(/^\|/, "")
+            .replace(/\|$/, "")
+            .split("|")
+            .map((c) => c.replace(/\*\*/g, "").trim());
+        const headers = splitRow(trimmed);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].includes("|") && lines[i].trim() !== "") {
+          const rCells = splitRow(lines[i]);
+          if (rCells.some(Boolean)) rows.push(rCells);
+          i += 1;
+        }
+        if (headers.length >= 2 && rows.length >= 1) {
+          const heading = currentBlock?.heading || "Comparison Table";
+          pushBlock();
+          blocks.push({ heading, table: { headers, rows } });
+          continue;
+        }
+      }
+
+      // Sample Input / Output detection when right after a code block
+      if (/^(?:\*\*)?sample\s+(?:input|output|i\/o)/i.test(trimmed)) {
+        const ioLines = [trimmed.replace(/\*\*/g, "")];
+        i += 1;
+        while (i < lines.length && lines[i].trim() !== "" && !/^#{1,4}\s+/.test(lines[i].trim())) {
+          ioLines.push(lines[i].trim().replace(/\*\*/g, ""));
+          i += 1;
+        }
+        const prevCodeBlock = blocks[blocks.length - 1]?.code ? blocks[blocks.length - 1] : (currentBlock?.code ? currentBlock : null);
+        if (prevCodeBlock) {
+          prevCodeBlock.sampleIo = [prevCodeBlock.sampleIo, ioLines.join("\n")].filter(Boolean).join("\n");
+        } else {
+          const b = ensureBlock("Sample Input / Output");
+          b.points.push(ioLines.join(" | "));
+        }
+        continue;
+      }
+
+      // Standalone bold subheading line like "**Definition:** ..."
+      const boldLead = trimmed.match(/^\*\*([^*]{2,60}?)(?::)?\*\*\s*:?\s*(.*)$/);
+      if (boldLead && !/^\d+[.)]/.test(trimmed) && !/^[-*•]\s/.test(trimmed)) {
+        pushBlock();
+        currentBlock = { heading: boldLead[1].trim(), text: boldLead[2].trim(), points: [] };
+        i += 1;
+        continue;
+      }
+
+      // Bullet or numbered list items (preserve **term** highlight cleanly for preview while normalizing sub-points)
+      const subListMatch = line.match(/^(?:\s{2,}|\t)(?:[-*•]|[a-z][.)]|\d+[.)])\s+(.+)$/i);
+      if (subListMatch && currentBlock && Array.isArray(currentBlock.points) && currentBlock.points.length) {
+        const subTxt = subListMatch[1].trim();
+        currentBlock.points[currentBlock.points.length - 1] += `\n   - ${subTxt}`;
+        i += 1;
+        continue;
+      }
+      const listMatch = trimmed.match(/^(?:[-*•]|\d+[.)])\s+(.+)$/);
+      if (listMatch) {
+        const b = ensureBlock("Key Points");
+        b.points.push(listMatch[1].trim());
+        i += 1;
+        continue;
+      }
+
+      if (!trimmed) {
+        i += 1;
+        continue;
+      }
+
+      const b = ensureBlock("Explanation");
+      b.text = b.text ? `${b.text}\n${trimmed}` : trimmed;
+      i += 1;
+    }
+
+    pushBlock();
+
+    const cleanedBlocks = blocks.map((b) => {
+      const out = { heading: b.heading };
+      if (b.text) out.text = b.text;
+      if (b.points && b.points.length) out.points = b.points;
+      if (b.table) out.table = b.table;
+      if (b.code) out.code = b.code;
+      if (b.sampleIo) out.sampleIo = b.sampleIo;
+      if (b.diagram) out.diagram = b.diagram;
+      return out;
+    });
+
+    if (!cleanedBlocks.length) return null;
+
+    return {
+      originalNumber: questionObj?.originalNumber || "Q1",
+      question: questionObj?.question || "",
+      part: questionObj?.part || "Part B",
+      marks: questionObj?.marks || "5M",
+      duplicateOf: null,
+      answerMarkdown: raw,
+      answerBlocks: cleanedBlocks
+    };
+  }
+
   function validateQaAnswer(question, item, moduleQuestions = []) {
     const issues = [];
     if (!item || !Array.isArray(item.answerBlocks) || item.answerBlocks.length === 0) {
@@ -1209,7 +1460,15 @@ window.StudySpace.AiService = (() => {
 
     const qText = String(question?.question || item.question || "");
     const flatText = item.answerBlocks
-      .map((b) => [b.heading, b.text, ...(b.points || []), b.code, b.diagram, b.sampleIo].filter(Boolean).join(" "))
+      .map((b) => [
+        b.heading,
+        b.text,
+        ...(b.points || []),
+        b.table ? [...(b.table.headers || []), ...(b.table.rows || []).flat()].join(" ") : "",
+        b.code,
+        b.diagram,
+        b.sampleIo
+      ].filter(Boolean).join(" "))
       .join(" ");
 
     if (item.duplicateOf) {
@@ -1226,81 +1485,163 @@ window.StudySpace.AiService = (() => {
       return { passed: issues.length === 0, issues };
     }
 
-    const marksNum = parseInt(question?.marks || item.marks, 10) || 5;
-    if (marksNum >= 5 && flatText.length < 180) {
-      issues.push("5M/10M answer is shorter than university exam target length.");
-    }
-
-    const asksAlgo = /\b(?:algorithm|pseudocode)\b/i.test(qText);
-    const asksCode = /\b(?:program|code|implement(?:ation)?|write\s+a\s+(?:c|c\+\+|java|python))\b/i.test(qText);
-
-    if (asksAlgo && !item.answerBlocks.some((b) => /algorithm|step\s*1/i.test((b.heading || "") + " " + (b.points || []).join(" ")))) {
-      issues.push("Question asks for an algorithm, but numbered algorithm steps were not detected.");
-    }
-    if (asksCode) {
-      const hasCode = item.answerBlocks.some((b) => Boolean(b.code && b.code.trim().length > 10));
-      if (!hasCode) {
-        issues.push("Question asks for code/program, but code block is missing.");
+    for (const pat of PROHIBITED_FILLER_PATTERNS) {
+      if (pat.test(flatText)) {
+        issues.push("Contains prohibited generic placeholder/filler wording instead of specific technical content.");
+        break;
       }
+    }
+
+    const qStop = new Set([
+      "what", "when", "where", "which", "whom", "whose", "why", "how", "define", "explain",
+      "describe", "discuss", "write", "give", "state", "list", "distinguish", "differentiate",
+      "compare", "advantages", "disadvantages", "between", "about", "with", "using", "into",
+      "from", "that", "this", "these", "those", "their", "them", "following", "short", "notes",
+      "briefly", "detail", "example", "examples", "program", "algorithm", "marks"
+    ]);
+    const qKeywords = Array.from(
+      new Set(
+        qText
+          .toLowerCase()
+          .replace(/[^a-z0-9\s]/g, " ")
+          .split(/\s+/)
+          .filter((w) => w.length >= 4 && !qStop.has(w))
+      )
+    );
+    if (qKeywords.length >= 1) {
+      const lowerAns = flatText.toLowerCase();
+      const matched = qKeywords.filter((kw) => lowerAns.includes(kw));
+      if (matched.length === 0) {
+        issues.push("Answer does not appear to address the specific terms asked in the question.");
+      }
+    }
+
+    const marksNum = parseInt(question?.marks || item.marks, 10) || 5;
+    if (marksNum >= 10 && flatText.length < 520) {
+      issues.push("10M answer is too brief for full university marks; expand key points, steps, or examples.");
+    } else if (marksNum >= 5 && flatText.length < 320) {
+      issues.push("5M answer is shorter than the ~3/4 page exam target.");
+    } else if (flatText.length < 60) {
+      issues.push("Answer is too short/empty.");
+    }
+
+    const { type: qType } = detectQuestionType(qText);
+    const hasCodeBlock = item.answerBlocks.some((b) => Boolean(b.code && b.code.trim().length > 12));
+    const allPoints = item.answerBlocks.flatMap((b) => b.points || []);
+
+    // Enforce point-wise structure: reject one-word stub bullets and unformatted continuous essay walls
+    if (allPoints.length >= 2) {
+      const stubCount = allPoints.filter((pt) => pt.replace(/\*\*/g, "").trim().split(/\s+/).length <= 2).length;
+      if (stubCount > Math.ceil(allPoints.length / 2)) {
+        issues.push("Points are too short/one-word stubs; explain each point in 1-3 clear sentences.");
+      }
+    }
+    if (marksNum >= 5 && qType !== "Program" && qType !== "Numerical") {
+      const hasLongWallWithoutPoints = item.answerBlocks.some((b) => !b.code && !b.table && (!b.points || b.points.length === 0) && (b.text || "").length > 550);
+      if (hasLongWallWithoutPoints && allPoints.length === 0) {
+        issues.push("5M/10M answer uses a long continuous paragraph instead of numbered point-wise format.");
+      }
+    }
+
+    if (qType === "Algorithm" && !item.answerBlocks.some((b) => /algorithm|step\s*1/i.test((b.heading || "") + " " + (b.points || []).join(" ") + " " + (b.text || "")))) {
+      issues.push("Algorithm question is missing clear numbered algorithm steps.");
+    }
+    if (qType === "Program") {
+      if (!hasCodeBlock) {
+        issues.push("Programming question is missing a working source code block.");
+      }
+      const hasSample = item.answerBlocks.some((b) => Boolean(b.sampleIo) || /\b(?:sample\s+input|output)\b/i.test((b.heading || "") + " " + (b.text || "")));
+      if (!hasSample) {
+        issues.push("Programming question is missing sample input/output.");
+      }
+    }
+    if (qType === "Differentiate") {
+      const hasValidTable = item.answerBlocks.some((b) => b.table && Array.isArray(b.table.headers) && b.table.headers.length >= 2 && Array.isArray(b.table.rows) && b.table.rows.length >= 2);
+      if (!hasValidTable) {
+        issues.push("Comparison/Differentiate question needs a structured comparison table.");
+      }
+    }
+    if (qType === "Numerical" && !/=/.test(flatText)) {
+      issues.push("Numerical problem answer is missing step-by-step calculations or equations.");
+    }
+    if ((qType === "Definition" || qType === "Differentiate" || qType === "Advantages" || qType === "Explain") && hasCodeBlock && !/\b(?:code|program|syntax|pseudocode|example\s+query|sql)\b/i.test(qText)) {
+      issues.push("Pure theory question includes unrequested source code.");
     }
 
     return { passed: issues.length === 0, issues };
   }
 
   /* ============================================================================
-     MASTER PROMPT FOR QUESTION & ANSWERS (Sections 6, 7, 8, 9, 10, 11)
+     MASTER PROMPT FOR QUESTION & ANSWERS (Structured Academic Markdown)
      ============================================================================ */
-  function buildMasterQaPrompt({ subjectName, moduleName, questions, syllabusTopics, codingLanguage = "C" }) {
-    return `You are SemesterVerse AI, a B.Tech university professor and examiner.
-Generate accurate, exam-ready answers strictly for:
-Subject: ${subjectName}
-Module: ${moduleName}
-Default Programming Language (if code is required and none is named in the question): ${codingLanguage}
+  function buildMasterQaPrompt({ subjectName, moduleName, questions, syllabusTopics, codingLanguage = "C", validationFeedback = [] }) {
+    const qObj = Array.isArray(questions) && questions.length ? questions[0] : {};
+    const qText = String(qObj.question || "");
+    const marksStr = String(qObj.marks || "5M");
+    const marksNum = parseInt(marksStr, 10) || 5;
+    const { type: qType, needsDiagram } = detectQuestionType(qText);
 
-MASTER RULES:
-A. Language: Simple, clear academic B.Tech English easy to reproduce in semester exams.
-B. Marks Length:
-   - 2 Marks: Short, direct definition + crisp key points (no unnecessary fluff).
-   - 5 Marks (Primary target): Detailed point-wise answer targeting ~3/4 of an A4 page (~1.5 handwritten exam pages) with clear headings & subheadings.
-   - 10 Marks: Comprehensive headings, worked examples, ASCII diagrams, complexity/advantages, and conclusion.
-C. Standard Answer Sections (select ONLY sections relevant to the question—never force all 10):
-   Definition, Introduction, Main Explanation, Characteristics/Features, Advantages, Disadvantages, Applications/Uses, Examples, Diagrams, Conclusion.
-   - For comparisons, use a "table" ({ headers, rows }).
-   - For Characteristics, Advantages, Disadvantages, or Applications, provide at least 5 meaningful distinct points with 1-2 clear explanatory sentences each whenever supported.
-D. Algorithms & Coding:
-   - Algorithm requested -> numbered Input/Output + Step-by-step Algorithm (no unrequested code).
-   - Program/Code requested -> Algorithm + clean beginner-friendly working Code ("code") + Sample Input/Output ("sampleIo") + Time/Space complexity.
-   - Pure theory -> NO forced algorithms or code.
-E. Duplicate Questions:
-   - Preserve exact "originalNumber". If two questions ask substantially the same concept, keep full answer on the first one and give ONLY "Refer to <first originalNumber> – Same answer." on the repeated one (or add extra points if it asks something extra).
+    const marksBlueprint =
+      marksNum <= 2
+        ? `2-MARK FORMAT (Short & Direct):
+1. ### 1. Definition (1-2 crisp sentences defining the core term).
+2. ### 2. Key Characteristics / Points (2 numbered points, each 1-2 clear sentences).
+3. ### 3. Example or Formula (only if required).`
+        : marksNum >= 10
+        ? `10-MARK FORMAT (Detailed Exam Sheet):
+1. ### 1. Introduction (brief technical context).
+2. ### 2. Definition (precise exam definition).
+3. ### 3. Main Explanation (numbered subheadings with numbered points and indented sub-points; 1-3 sentences per point).
+4. ### 4. Working Procedure / Algorithm (if required by the question).
+5. ### 5. Example / Numerical Illustration (if required).
+6. ### 6. Advantages / Disadvantages / Applications (numbered points ONLY if relevant).
+7. ### 7. Conclusion (crisp 2-line exam wrap-up).`
+        : `5-MARK FORMAT (~3/4 A4 Page):
+1. ### 1. Definition / Introduction (clear exam opening).
+2. ### 2. Main Concept & Important Points (approximately 6-8 numbered points when supported by the topic—never force points; explain each point in 1-3 meaningful sentences with **highlighted technical terms**).
+3. ### 3. Working / Steps / Example (wherever relevant).
+4. ### 4. Conclusion (ONLY when useful).`;
 
-Extracted Questions:
-${JSON.stringify(questions)}
+    const questionSpecificGuide = {
+      Definition: "Follow the marks-based format strictly: Definition -> Key Points -> Example (if helpful).",
+      Explain: "Use numbered headings (Introduction -> Main Concept -> Numbered Explained Points -> Working/Example -> Conclusion if useful). Avoid long continuous paragraphs.",
+      Differentiate: "Use `### 1. Introduction` -> `### 2. Comparison Table` (a Markdown table `| Basis | Concept A | Concept B |` with >= 5 real technical differences—never fake rows) -> short `### 3. Conclusion` only if needed.",
+      Advantages: "Use `### 1. Introduction` -> `### 2. Advantages` (and `### 3. Disadvantages` if asked) with separate numbered points, each explained in 1-3 meaningful sentences.",
+      Algorithm: "Follow strictly: `### 1. Problem Definition` -> `### 2. Algorithm Steps` (clear Input, Output, and numbered steps) -> `### 3. Explanation of Important Steps` (numbered points) -> `### 4. Time & Space Complexity` (if relevant).",
+      Numerical: "Follow strictly: `### 1. Given Data` -> `### 2. Required Result` -> `### 3. Formula` -> `### 4. Step-by-Step Calculations` (show every step clearly) -> `### 5. Final Answer`.",
+      Program: `Follow strictly: ### 1. Problem Understanding -> ### 2. Algorithm (numbered steps) -> ### 3. Complete Code (${codingLanguage} code in fenced block) -> ### 4. Sample Input -> ### 5. Sample Output -> ### 6. Short Explanation (numbered points + complexity).`
+    };
 
-Module Topics Context:
-${JSON.stringify((syllabusTopics || []).slice(0, 20))}
+    const retryClause =
+      Array.isArray(validationFeedback) && validationFeedback.length
+        ? `\nCRITICAL FIX REQUIRED ON THIS RETRY:\n- Fix these specific gaps from the previous draft: ${validationFeedback.join("; ")}\n`
+        : "";
 
-Return ONLY valid JSON:
-{
-  "items": [
-    {
-      "originalNumber": "Q1",
-      "question": "exact original wording",
-      "part": "Part A | Part B | Part C",
-      "marks": "2M | 5M | 10M",
-      "duplicateOf": null,
-      "answerBlocks": [
-        { "heading": "1. Definition", "text": "..." },
-        { "heading": "2. Characteristics", "points": ["Point Name: Explanation...", "Point 2: ..."] },
-        { "heading": "Comparison Table", "table": { "headers": ["Aspect", "A", "B"], "rows": [["...", "...", "..."]] } },
-        { "heading": "Algorithm", "points": ["Input: ...", "Step 1: ..."] },
-        { "heading": "Program", "code": "...", "sampleIo": "Input: ...\nOutput: ..." },
-        { "heading": "Diagram", "diagram": "[ASCII flow]" },
-        { "heading": "Conclusion", "text": "..." }
-      ]
-    }
-  ]
-}`;
+    return `You are SemesterVerse AI, a senior B.Tech university professor preparing an ideal exam answer sheet.
+Answer strictly ONE question accurately in clean, numbered, point-wise **Markdown** (NOT JSON).
+
+CONTEXT:
+- Subject: ${subjectName}
+- Module: ${moduleName}
+- Module Syllabus Context: ${(syllabusTopics || []).slice(0, 12).map((t) => t.name || t).join(", ") || "N/A"}
+- Question (${qObj.originalNumber || "Q1"}, ${qObj.part || "Part B"}, ${marksStr}): ${qText}
+- Answer Style: ${qObj.answerStyle || "Detailed explanation"}
+- Detected Question Type: ${qType}
+
+MANDATORY POINT-WISE & MARKS RULES:
+${marksBlueprint}
+
+QUESTION-SPECIFIC STRUCTURE (${qType}):
+- ${questionSpecificGuide[qType] || questionSpecificGuide.Explain}
+- Highlight important technical terms using **bold** inside numbered points (e.g. \`1. **Time Complexity**: Explains...\`).
+- Write EVERY point in 1-3 meaningful technical sentences—NEVER output one-word bullets or continuous paragraph walls.
+- ${needsDiagram ? "Include a concept-specific ASCII `diagram` block illustrating the actual architecture/flow." : "Do NOT add diagrams unless technically essential for this exact question."}
+
+STRICTLY PROHIBITED (NEVER OUTPUT):
+- Generic filler statements, repeated ideas across points, fake comparison tables/algorithms, or unrequested code.
+- Any mention of API keys, placeholders, or JSON wrappers.
+${retryClause}
+Write the complete university exam answer starting directly with \`### 1.\`:`;
   }
 
   async function generateSingleQaQuestionWithByok({
@@ -1313,7 +1654,8 @@ Return ONLY valid JSON:
     moduleQuestions = [],
     onStreamChunk = null,
     onRetry = null,
-    abortSignal = null
+    abortSignal = null,
+    validationFeedback = []
   }) {
     if (!question) {
       throw new Error("Missing question data.");
@@ -1373,14 +1715,15 @@ Return ONLY valid JSON:
         }
       ],
       syllabusTopics: module.topics || [],
-      codingLanguage
+      codingLanguage,
+      validationFeedback
     });
 
     const raw = await invokeGeminiDirect({
       apiKey: byokKey,
       model: cfg.model,
       promptText: singlePrompt,
-      expectJson: true,
+      expectJson: false,
       timeoutMs: cfg.timeoutMs,
       stream: true,
       onStreamChunk,
@@ -1388,13 +1731,17 @@ Return ONLY valid JSON:
       abortSignal
     });
 
-    const parsed = parseJsonFromLlm(raw);
-    const firstItem = parsed && Array.isArray(parsed.items) && parsed.items.length ? parsed.items[0] : null;
+    const firstItem = parseMarkdownQaAnswer(raw, {
+      originalNumber: origNum,
+      question: question.question,
+      part: question.part || "Part B",
+      marks: question.marks || "5M"
+    });
     if (!firstItem || !Array.isArray(firstItem.answerBlocks) || firstItem.answerBlocks.length === 0) {
       throw createCategorizedError({
         category: "Server error",
         retryable: true,
-        message: "Gemini returned an empty or malformed JSON answer. Please retry."
+        message: "Gemini returned an empty or unusable response for this question. Please retry."
       });
     }
 
@@ -1627,6 +1974,8 @@ Return ONLY valid JSON:
     testGeminiConnection,
     invokeGeminiDirect,
     assessQuestionCompleteness,
+    detectQuestionType,
+    parseMarkdownQaAnswer,
     extractMaterialsViaBackend,
     generateSingleQaQuestionWithByok,
     validateQaAnswer,

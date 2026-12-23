@@ -339,14 +339,20 @@ def assess_question_completeness(q_text, page_has_diagram=False):
     if len(clean_stripped) < 15 or len(words) < 3:
         return True, "Extracted question is very short or truncated; verify complete wording from PDF."
 
+    if clean_stripped.count("(") > clean_stripped.count(")") or clean_stripped.count("[") > clean_stripped.count("]"):
+        return True, "Question has an unclosed bracket or parenthesis; verify full wording across PDF lines/pages."
+
     dangling_tail = re.search(
-        r"\b(of|on|in|for|to|at|by|from|with|using|into|and|or|the|a|an|between|among|following|merge|steps|given|below|shown|sort|search|tree|graph)\s*$",
+        r"\b(of|on|in|for|to|at|by|from|with|using|into|and|or|the|a|an|between|among|following|merge|steps|given|below|shown|sort|search|tree|graph|various|several|different|respective|asymptotic|priori|posteriori|advantages|disadvantages|characteristics|properties|features|applications|limitations|types|kinds|methods|techniques)\s*$",
         clean_stripped,
         re.I,
     )
-    if dangling_tail:
+    if dangling_tail and not clean.rstrip().endswith("?"):
         tok = dangling_tail.group(1)
-        return True, f"Question appears cut off at trailing '{tok}'. Verify continuation lines or array/diagram from PDF."
+        return True, f"Question appears cut off at trailing '{tok}'. Verify continuation lines or page break from PDF."
+
+    if re.search(r"\b(?:distinguish|differentiate|compare)\s+between\b", clean_stripped, re.I) and not re.search(r"\b(?:and|vs\.?|versus)\b|&", clean_stripped, re.I):
+        return True, "Comparison question is missing the second concept ('... and ...'). Verify full wording from PDF."
 
     asks_following = re.search(r"\b(?:the\s+following|given\s+below|as\s+shown|solve\s+these|following\s+recurrence|following\s+data)\b", clean_stripped, re.I)
     has_payload = bool(re.search(r"(?:=|\d+\s*,\s*\d+|\{\s*\d+|->|\([a-z]\))", clean_stripped, re.I))
@@ -381,7 +387,8 @@ def extract_academic_structure_fallback(sources):
     part_re = re.compile(r"^PART\s+([A-C])\b(.*)$", re.I)
     row_re = re.compile(r"^(?:Q\.?\s*)?(\d{1,2}(?:\s*\([a-z]\)|[a-z])?)(?:[.)]\s*|\s+)(.*)$", re.I)
     tax_re = re.compile(r"^(?:Understand|Remember|Apply|Analyze|Evaluate|Create)\b", re.I)
-    rub_re = re.compile(r"^(?:Learner\s+to\s+recal+|The\s+learner\s+|Learners\s+|CO\s*\d+|Q\.?\s*No\b|Course\s+Coordinator|HOD\b)", re.I)
+    rub_re = re.compile(r"^(?:Learner\s+to\s+recal+|The\s+learner\s+|Learners\s+)", re.I)
+    skip_header_re = re.compile(r"^(?:CO\s*\d+|Q\.?\s*No\.?\b|S\.?\s*No\.?\b|Question(?:s)?\s+(?:Taxonomy|BTL|CO|Marks)|Course\s+Coordinator|HOD\b|Page\s+\d+(?:\s+of\s+\d+)?$)", re.I)
     page_re = re.compile(r"^(?:===\s*Page\s*(\d+)\s*===|Page\s+(\d+))$", re.I)
 
     def get_or_create_mod(mod_num, mod_title):
@@ -441,6 +448,7 @@ def extract_academic_structure_fallback(sources):
         current_mod = None
         current_part = "Part A"
         current_page = 1
+        q_start_page = 1
         page_has_diagram = False
         collecting_q = False
         in_rubric = False
@@ -458,6 +466,7 @@ def extract_academic_structure_fallback(sources):
             full_q = re.sub(r"\s+", " ", " ".join(q_buf)).strip()
             full_q = re.sub(r"\s+(?:Understand|Remember|Apply|Analyze|Evaluate|Create)(?:\s+CO\d+)?$", "", full_q, flags=re.I).strip()
             orig_num = q_num_buf or str(len(all_questions) + 1)
+            q_page = q_start_page or current_page
             q_buf = []
             q_num_buf = ""
             collecting_q = False
@@ -496,7 +505,7 @@ def extract_academic_structure_fallback(sources):
                 "moduleName": mod_ref["name"],
                 "topicName": clean_topic,
                 "sourceRef": filename,
-                "pageNumber": current_page,
+                "pageNumber": q_page,
                 "hasDiagram": page_has_diagram,
                 "needsReview": needs_review,
                 "reviewReason": review_reason,
@@ -518,7 +527,7 @@ def extract_academic_structure_fallback(sources):
                     "importance": "High" if current_part == "Part B" else "Medium",
                     "syllabusContext": full_q[:260],
                     "sourceRef": filename,
-                    "pageNumber": current_page,
+                    "pageNumber": q_page,
                 })
 
         i = 0
@@ -576,8 +585,11 @@ def extract_academic_structure_fallback(sources):
                     current_q_int = 0
                     i += 1
                     continue
-                # Ignore standalone Bloom taxonomy tags WITHOUT breaking multi-line question continuation!
+                # Ignore standalone Bloom taxonomy tags & running page/table headers WITHOUT breaking multi-page question continuation!
                 if tax_re.match(ln) and len(ln.split()) <= 3:
+                    i += 1
+                    continue
+                if skip_header_re.match(ln):
                     i += 1
                     continue
                 if rub_re.match(ln):
@@ -589,12 +601,13 @@ def extract_academic_structure_fallback(sources):
                 rm_num = int(re.match(r"(\d+)", rm.group(1)).group(1)) if rm else 0
                 buf_joined = " ".join(q_buf).strip()
                 expects_subitem = bool(re.search(r"(?:following|:|\bof|\bon|\bin|\bfor)\s*$", buf_joined, re.I))
-                is_math_or_sub = bool(rm and rm.group(2) and ("=" in rm.group(2) or rm_num <= current_q_int and current_q_int >= 2 and expects_subitem))
+                is_math_or_sub = bool(rm and rm.group(2) and ("=" in rm.group(2) or (rm_num <= current_q_int and current_q_int >= 2 and expects_subitem)))
 
                 if rm and 1 <= rm_num <= 60 and not is_math_or_sub and (not collecting_q or in_rubric or rm_num == current_q_int + 1 or (rm.group(2) and rm.group(2).strip() and rm.group(2).strip()[0].isupper() and not expects_subitem)):
                     flush_qb_q()
                     collecting_q = True
                     in_rubric = False
+                    q_start_page = current_page
                     current_q_int = rm_num
                     q_num_buf = re.sub(r"\s+", "", rm.group(1))
                     if rm.group(2):

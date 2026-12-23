@@ -47,16 +47,18 @@ window.StudySpace.PdfGenerator = (() => {
 
     if (act === "qa") {
       const items = docData.items || [];
+      const completedItems = items.filter((it) => !it.isIncompletePlaceholder && Boolean(it.marks) && (it.answerBlocks || []).length > 0 && !(it.validation && it.validation.passed === false));
+      const pendingCount = items.length - completedItems.length;
       checks.push({
         label: "Questions & Answers Generated",
-        ok: items.length > 0,
-        detail: `${items.length} question(s) formatted with marks`
+        ok: completedItems.length > 0,
+        detail: `${completedItems.length} of ${items.length} question(s) completed${pendingCount ? ` (${pendingCount} pending/failed not counted as completed)` : ""}`
       });
-      const allMarked = items.every((it) => Boolean(it.marks) && (it.answerBlocks || []).length > 0);
+      const allCompleted = items.length > 0 && completedItems.length === items.length;
       checks.push({
         label: "Marks & Answer Completeness",
-        ok: allMarked,
-        detail: allMarked ? "All answers include marks & structured sections" : "Some answers missing marks or sections"
+        ok: allCompleted,
+        detail: allCompleted ? "All module questions have validated exam-ready answers" : `${pendingCount} question(s) still pending or flagged — not marked as completed`
       });
     } else if (act === "topics") {
       const topics = docData.topics || [];
@@ -128,18 +130,23 @@ window.StudySpace.PdfGenerator = (() => {
     let body = "";
 
     if (act === "qa") {
+      const formatHighlightedTextHtml = (rawStr) =>
+        esc(String(rawStr || ""))
+          .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+          .replace(/\n\s{2,}-\s+/g, "<br>&nbsp;&nbsp;&bull;&nbsp;");
+
       const renderQaAnswerBlocksHtml = (blocks = []) =>
         blocks
           .map((b) => {
             const parts = [];
             if (b.heading) {
-              parts.push(`<div class="preview-subheading">${esc(b.heading)}:</div>`);
+              parts.push(`<div class="preview-subheading">${esc(String(b.heading).replace(/\*\*/g, ""))}:</div>`);
             }
             if (b.text) {
-              parts.push(`<div style="margin-top: 2px;">${esc(b.text)}</div>`);
+              parts.push(`<div style="margin-top: 2px;">${formatHighlightedTextHtml(b.text)}</div>`);
             }
             if (Array.isArray(b.points) && b.points.length) {
-              parts.push(`<ol class="preview-ol">${b.points.map((pt) => `<li>${esc(pt)}</li>`).join("")}</ol>`);
+              parts.push(`<ol class="preview-ol">${b.points.map((pt) => `<li>${formatHighlightedTextHtml(pt)}</li>`).join("")}</ol>`);
             }
             if (b.table && Array.isArray(b.table.headers) && Array.isArray(b.table.rows)) {
               parts.push(`<div class="preview-table-wrap"><table class="preview-table"><thead><tr>${b.table.headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${b.table.rows.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
@@ -355,28 +362,48 @@ window.StudySpace.PdfGenerator = (() => {
       }
     };
 
-    const drawDiagramBox = (diagramText) => {
+    const drawDiagramBox = (diagramText, labelText = "DIAGRAM / FLOWCHART") => {
       const clean = safeAscii(diagramText || "");
       if (!clean) return;
       const lines = pdf.splitTextToSize(clean, maxWidth - 10);
-      const boxH = lines.length * 4.4 + 10;
-      ensureSpace(boxH + 4);
-      pdf.setFillColor(245, 243, 255);
-      pdf.setDrawColor(196, 181, 253);
-      pdf.roundedRect(margin, y, maxWidth, boxH, 2.5, 2.5, "FD");
-      pdf.setFont("courier", "bold");
-      pdf.setFontSize(8.5);
-      pdf.setTextColor(91, 33, 182);
-      pdf.text("DIAGRAM / FLOWCHART", margin + 4, y + 5.5);
-      pdf.setFont("courier", "normal");
-      pdf.setFontSize(9);
-      pdf.setTextColor(51, 65, 85);
-      let dy = y + 10;
-      for (const ln of lines) {
-        pdf.text(ln, margin + 4, dy);
-        dy += 4.4;
+      const lineStep = 4.4;
+      let idx = 0;
+      let firstChunk = true;
+
+      while (idx < lines.length) {
+        const availableH = pageHeight - 20 - y;
+        if (availableH < 22) {
+          pdf.addPage();
+          addRunningHeader();
+          y = 20;
+        }
+        const maxLinesHere = Math.max(2, Math.floor((pageHeight - 20 - y - (firstChunk ? 10 : 6)) / lineStep));
+        const chunk = lines.slice(idx, idx + maxLinesHere);
+        const boxH = chunk.length * lineStep + (firstChunk ? 10 : 6);
+
+        pdf.setFillColor(245, 243, 255);
+        pdf.setDrawColor(196, 181, 253);
+        pdf.roundedRect(margin, y, maxWidth, boxH, 2.5, 2.5, "FD");
+        let dy = y + 5.5;
+        if (firstChunk) {
+          pdf.setFont("courier", "bold");
+          pdf.setFontSize(8.5);
+          pdf.setTextColor(91, 33, 182);
+          pdf.text(safeAscii(labelText), margin + 4, dy);
+          dy += 4.5;
+        }
+        pdf.setFont("courier", "normal");
+        pdf.setFontSize(9);
+        pdf.setTextColor(51, 65, 85);
+        for (const ln of chunk) {
+          pdf.text(ln, margin + 4, dy);
+          dy += lineStep;
+        }
+        y += boxH + 3;
+        idx += chunk.length;
+        firstChunk = false;
       }
-      y += boxH + 4;
+      y += 2;
     };
 
     const drawSimpleTable = (headers, rows) => {
@@ -450,7 +477,7 @@ window.StudySpace.PdfGenerator = (() => {
 
     const renderQaItemsIntoPdf = (itemsList = []) => {
       itemsList.forEach((item, idx) => {
-        ensureSpace(22);
+        ensureSpace(34);
         const qLabel = String(item.originalNumber || item.number || idx + 1);
         const displayQNum = /^Q/i.test(qLabel) ? qLabel : `Q${qLabel}`;
         pdf.setFillColor(248, 250, 252);
@@ -468,22 +495,33 @@ window.StudySpace.PdfGenerator = (() => {
         if (item.sourceRef) {
           writeWrapped(`Source: ${item.sourceRef}`, 8.3, [100, 116, 139], 0, false, 4.1);
         }
-        (item.answerBlocks || []).forEach((b) => {
-          if (b.heading) writeWrapped(`${b.heading}:`, 9.8, [124, 58, 237], 2, true, 4.6);
-          if (b.text) writeWrapped(b.text, 9.5, [51, 65, 85], 4, false, 4.5);
-          if (Array.isArray(b.points) && b.points.length) {
-            b.points.forEach((pt, pi) => writeWrapped(`${pi + 1}. ${pt}`, 9.4, [51, 65, 85], 6, false, 4.4));
-          }
-          if (b.table && Array.isArray(b.table.headers) && Array.isArray(b.table.rows)) {
-            drawSimpleTable(b.table.headers, b.table.rows);
-          }
-          if (b.code) {
-            drawDiagramBox(`PROGRAM / CODE:\n${b.code}${b.sampleIo ? `\n\nSAMPLE I/O:\n${b.sampleIo}` : ""}`);
-          }
-          if (b.diagram) {
-            drawDiagramBox(b.diagram);
-          }
-        });
+        if (item.isIncompletePlaceholder || (item.validation && item.validation.passed === false)) {
+          writeWrapped("[Answer not completed — regenerate or verify this question before exam revision]", 9.2, [180, 83, 9], 2, true, 4.5);
+        } else {
+          (item.answerBlocks || []).forEach((b) => {
+            const stripMdBold = (s) => String(s || "").replace(/\*\*/g, "");
+            if (b.heading) writeWrapped(`${stripMdBold(b.heading)}:`, 9.8, [124, 58, 237], 2, true, 4.6);
+            if (b.text) writeWrapped(stripMdBold(b.text), 9.5, [51, 65, 85], 4, false, 4.5);
+            if (Array.isArray(b.points) && b.points.length) {
+              b.points.forEach((pt, pi) => {
+                const subLines = stripMdBold(pt).split(/\n/);
+                writeWrapped(`${pi + 1}. ${subLines[0]}`, 9.4, [51, 65, 85], 6, false, 4.4);
+                subLines.slice(1).forEach((sub) => {
+                  if (sub.trim()) writeWrapped(sub.trim(), 9.2, [71, 85, 105], 11, false, 4.3);
+                });
+              });
+            }
+            if (b.table && Array.isArray(b.table.headers) && Array.isArray(b.table.rows)) {
+              drawSimpleTable(b.table.headers, b.table.rows);
+            }
+            if (b.code) {
+              drawDiagramBox(`${b.code}${b.sampleIo ? `\n\nSAMPLE I/O:\n${b.sampleIo}` : ""}`, "PROGRAM / CODE");
+            }
+            if (b.diagram) {
+              drawDiagramBox(b.diagram, "DIAGRAM / FLOWCHART");
+            }
+          });
+        }
         y += 4;
       });
     };

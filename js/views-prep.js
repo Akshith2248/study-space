@@ -333,8 +333,44 @@ window.StudySpace.ViewsPrep = (() => {
     return ACTIVITY_META[act]?.title || "Study PDF";
   }
 
+  function isValidCompletedAnswer(q) {
+    if (!q || !q.answerResult || !Array.isArray(q.answerResult.answerBlocks) || q.answerResult.answerBlocks.length === 0) {
+      return false;
+    }
+    if (q.answerResult.validation && q.answerResult.validation.passed === false) {
+      return false;
+    }
+    return true;
+  }
+
   function buildModuleDocFromSavedQuestions(subject, mod, qs) {
-    const answeredItems = qs.filter((q) => Boolean(q.answerResult)).map((q) => q.answerResult);
+    const items = (qs || []).map((q, idx) => {
+      const origNum = String(q.originalNumber || `Q${idx + 1}`);
+      if (isValidCompletedAnswer(q)) {
+        return q.answerResult;
+      }
+      return {
+        number: origNum,
+        originalNumber: origNum,
+        question: q.question,
+        part: q.part || "Part B",
+        marks: q.marks || "5M",
+        sourceRef: q.pageNumber ? `${q.sourceRef || "QB"} (p.${q.pageNumber})` : (q.sourceRef || "QB"),
+        isIncompletePlaceholder: true,
+        answerBlocks: [
+          {
+            heading: "Status",
+            text: q.needsReview
+              ? "Question marked Needs Review — verify extracted wording and generate."
+              : workflowState.failedQIds.has(q.id)
+              ? `Answer generation failed (${workflowState.failedMessages[q.id] || "Retry required"}) — not completed.`
+              : "Answer not yet generated."
+          }
+        ]
+      };
+    });
+
+    const completedCount = (qs || []).filter(isValidCompletedAnswer).length;
     return {
       activity: "qa",
       subjectName: subject.name,
@@ -342,7 +378,9 @@ window.StudySpace.ViewsPrep = (() => {
       moduleName: mod.name,
       category: workflowState.qaCategory,
       detailLevel: workflowState.qaDetail,
-      items: answeredItems
+      completedCount,
+      totalQuestionsCount: (qs || []).length,
+      items
     };
   }
 
@@ -357,7 +395,8 @@ window.StudySpace.ViewsPrep = (() => {
       const filteredQs = modQuestions.filter(
         (q) => cat === "All Parts" || String(q.part || "").toLowerCase() === cat.toLowerCase()
       );
-      const answeredCount = filteredQs.filter((q) => Boolean(q.answerResult)).length;
+      const answeredCount = filteredQs.filter((q) => isValidCompletedAnswer(q)).length;
+      const flaggedCount = filteredQs.filter((q) => Boolean(q.answerResult) && q.answerResult.validation && q.answerResult.validation.passed === false).length;
       const failedCount = filteredQs.filter((q) => workflowState.failedQIds.has(q.id)).length;
       const reviewCount = filteredQs.filter((q) => Boolean(q.needsReview)).length;
       const selectedCount = filteredQs.filter((q) => workflowState.selectedQIds.has(q.id)).length;
@@ -456,7 +495,8 @@ window.StudySpace.ViewsPrep = (() => {
                   ${filteredQs
                     .map((q, idx) => {
                       const qNum = q.originalNumber || `Q${idx + 1}`;
-                      const isDone = Boolean(q.answerResult);
+                      const isDone = isValidCompletedAnswer(q);
+                      const isFlaggedAnswer = Boolean(q.answerResult) && !isDone;
                       const isGenNow = workflowState.generatingQIds.has(q.id);
                       const isFail = workflowState.failedQIds.has(q.id);
                       const needsRev = Boolean(q.needsReview);
@@ -468,10 +508,10 @@ window.StudySpace.ViewsPrep = (() => {
                         ? `<span class="badge badge-medium">Needs Review</span>`
                         : isFail
                         ? `<span class="badge badge-high">Failed</span>`
+                        : isFlaggedAnswer
+                        ? `<span class="badge badge-medium" title="${esc((val?.issues || []).join("; "))}">Needs Verification</span>`
                         : isDone
-                        ? val && !val.passed
-                          ? `<span class="badge badge-medium" title="${esc((val.issues || []).join("; "))}">Flagged Review</span>`
-                          : `<span class="badge badge-green">Generated</span>`
+                        ? `<span class="badge badge-green">Generated</span>`
                         : `<span class="badge badge-neutral">Pending</span>`;
 
                       return `
@@ -666,8 +706,8 @@ window.StudySpace.ViewsPrep = (() => {
     }
     if (!eligible.length) return;
 
-    // 3. Unless explicitly regenerating 1 question, skip already-generated questions (and avoid duplicate concurrent requests)
-    const eligibleToProcess = (forceRegenerate ? eligible : eligible.filter((q) => !q.answerResult)).filter(
+    // 3. Unless explicitly regenerating 1 question, skip already-completed valid questions (resume cleanly after stop/failure)
+    const eligibleToProcess = (forceRegenerate ? eligible : eligible.filter((q) => !isValidCompletedAnswer(q))).filter(
       (q) => !workflowState.generatingQIds.has(q.id)
     );
     if (!eligibleToProcess.length) {
@@ -687,7 +727,7 @@ window.StudySpace.ViewsPrep = (() => {
         const canonical = modAllQuestions.find(
           (mq) => String(mq.originalNumber || "").toLowerCase() === String(q.duplicateOf).toLowerCase()
         );
-        if (canonical && !canonical.answerResult && !canonical.needsReview && !queuedIds.has(canonical.id) && !workflowState.generatingQIds.has(canonical.id)) {
+        if (canonical && !isValidCompletedAnswer(canonical) && !canonical.needsReview && !queuedIds.has(canonical.id) && !workflowState.generatingQIds.has(canonical.id)) {
           queuedIds.add(canonical.id);
           orderedQueue.push(canonical);
         }
@@ -774,7 +814,7 @@ window.StudySpace.ViewsPrep = (() => {
       renderPrepView(root, ctx, "qa");
 
       try {
-        const res = await generateSingleQaQuestionWithByok({
+        let res = await generateSingleQaQuestionWithByok({
           uid: profile.uid,
           subjectName: subject.name,
           module: {
@@ -799,17 +839,57 @@ window.StudySpace.ViewsPrep = (() => {
           }
         });
 
-        await serializePersist(() =>
-          mutateState((s) => {
-            const stQ = (s.questions || []).find((x) => x.id === q.id);
-            if (stQ && res.item) {
-              stQ.answerResult = res.item;
+        // If academic answer validation failed (generic filler / missing code / short answer), regenerate ONCE with explicit feedback
+        if (res?.item && res.item.validation && res.item.validation.passed === false && !q.duplicateOf && !workflowState.stopRequested) {
+          paintStreamDom(`${qLabel} validation caught issues (${res.item.validation.issues[0]}) — regenerating once...`);
+          res = await generateSingleQaQuestionWithByok({
+            uid: profile.uid,
+            subjectName: subject.name,
+            module: {
+              id: mod.id,
+              moduleNumber: mod.moduleNumber || "",
+              name: mod.name,
+              topics: mod.topics || [],
+              rawExcerpt: mod.rawExcerpt || ""
+            },
+            question: q,
+            detailLevel: workflowState.qaDetail,
+            codingLanguage: workflowState.codingLanguage,
+            moduleQuestions: (state.questions || []).filter((x) => x.subjectId === subject.id && x.moduleId === mod.id),
+            abortSignal: abortController?.signal || null,
+            validationFeedback: res.item.validation.issues,
+            onStreamChunk: ({ accumulatedText, elapsedMs }) => {
+              const cleanSnippet = String(accumulatedText || "").replace(/\s+/g, " ").trim();
+              const tail = cleanSnippet.length > 110 ? `...${cleanSnippet.slice(-110)}` : cleanSnippet;
+              paintStreamDom(`${qLabel} retry (${(elapsedMs / 1000).toFixed(1)}s): ${tail}`);
             }
-          })
-        );
-        workflowState.failedQIds.delete(q.id);
-        delete workflowState.failedMessages[q.id];
-        successCount += 1;
+          });
+        }
+
+        if (res?.item && res.item.validation && res.item.validation.passed === false) {
+          // Never mark a generic or incomplete answer as Generated
+          await serializePersist(() =>
+            mutateState((s) => {
+              const stQ = (s.questions || []).find((x) => x.id === q.id);
+              if (stQ) stQ.answerResult = res.item;
+            })
+          );
+          workflowState.failedQIds.add(q.id);
+          workflowState.failedMessages[q.id] = `Validation failed: ${(res.item.validation.issues || []).join("; ")}`;
+          failCount += 1;
+        } else {
+          await serializePersist(() =>
+            mutateState((s) => {
+              const stQ = (s.questions || []).find((x) => x.id === q.id);
+              if (stQ && res.item) {
+                stQ.answerResult = res.item;
+              }
+            })
+          );
+          workflowState.failedQIds.delete(q.id);
+          delete workflowState.failedMessages[q.id];
+          successCount += 1;
+        }
 
         const partialFiltered = (state.questions || []).filter(
           (x) =>
@@ -841,18 +921,18 @@ window.StudySpace.ViewsPrep = (() => {
       }
     };
 
-    // Process canonical (non-duplicate) questions with controlled concurrency of 2, then duplicate references
+    // Process canonical questions sequentially (1 API request per question -> avoids rate limits & preserves Q1..Qn resume order)
     const canonicalBatch = orderedQueue.filter((q) => !q.duplicateOf);
     const duplicateBatch = orderedQueue.filter((q) => Boolean(q.duplicateOf));
 
-    const CONCURRENCY = Math.min(2, canonicalBatch.length || 1);
+    const CONCURRENCY = 1;
     let cursor = 0;
     const workers = Array.from({ length: CONCURRENCY }, async () => {
       while (cursor < canonicalBatch.length && !workflowState.stopRequested && !fatalStopReason) {
         const nextIdx = cursor++;
         await runOneQuestion(canonicalBatch[nextIdx]);
         if (cursor < canonicalBatch.length && !workflowState.stopRequested && !fatalStopReason) {
-          await new Promise((r) => setTimeout(r, 250));
+          await new Promise((r) => setTimeout(r, 300));
         }
       }
     });
@@ -887,6 +967,8 @@ window.StudySpace.ViewsPrep = (() => {
       showToast(`Generated ${successCount}, ${failCount} failed. Click 'Retry Failed' to re-run only failed items.`, "warning");
     } else if (failCount > 0) {
       showToast(`Generation failed (${failCount} item(s)). Review error messages or API Settings.`, "warning");
+    } else if (fatalStopReason) {
+      showToast(fatalStopReason, "info");
     }
     renderPrepView(root, ctx, "qa");
   }

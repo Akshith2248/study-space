@@ -201,16 +201,15 @@ window.StudySpace.PdfService = (() => {
           w: it.width || 0
         }));
 
-      // Identify right-side Taxonomy / CO / Marks metadata column X cutoff cleanly
+      // Identify right-side Taxonomy / CO / Marks metadata column X cutoff cleanly (works even on continuation pages)
       const metaHeaderTokens = items.filter((it) =>
-        /^(?:Taxonomy|BTL|Blooms?|Understand|Remember|Apply|Analyze|Evaluate|Create|Course\s+Outcome|CO\s*\d+)$/i.test(it.str)
+        /^(?:Taxonomy|BTL|Blooms?(?:\s+Level)?|Understand|Remember|Apply|Analyze|Evaluate|Create|Course\s+Outcome|CO\s*-?\d+|Marks?)$/i.test(it.str)
       );
       let rightMetaCutoff = null;
-      if (metaHeaderTokens.length >= 2) {
-        const xs = metaHeaderTokens.map((it) => it.x).sort((a, b) => a - b);
-        const medianX = xs[Math.floor(xs.length / 2)];
-        if (medianX > 260) {
-          rightMetaCutoff = medianX - 12;
+      if (metaHeaderTokens.length >= 1) {
+        const rightCandidates = metaHeaderTokens.filter((it) => it.x > 260).map((it) => it.x).sort((a, b) => a - b);
+        if (rightCandidates.length >= 1) {
+          rightMetaCutoff = rightCandidates[0] - 10;
         }
       }
 
@@ -229,6 +228,13 @@ window.StudySpace.PdfService = (() => {
       for (const row of rows) {
         row.items.sort((a, b) => a.x - b.x);
         const fullLine = row.items.map((it) => it.str).join(" ").trim();
+
+        // Drop running page footers/headers so page breaks never chop a question mid-sentence
+        if (
+          /^(?:Page\s+\d+(?:\s+of\s+\d+)?|\d+\s*\/\s*\d+|Q\.?\s*No\.?\s+(?:Questions?|Topics?)|S\.?\s*No\.?\s+Questions?)/i.test(fullLine)
+        ) {
+          continue;
+        }
 
         // Keep section headings & headers intact
         if (/^(?:MODULE|UNIT|CHAPTER|PART\s+[A-C]|SECTION\s+[A-C]|Course\s+Title|Course\s+Code|Subject|QUESTION\s+BANK)/i.test(fullLine)) {
