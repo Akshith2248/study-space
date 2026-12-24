@@ -286,11 +286,21 @@ window.StudySpace.ViewsAcademic = (() => {
       setStatus("Analyzing document structure, module boundaries, topics, and questions...");
       const analysis = await extractMaterialsViaBackend({ sources, uid: ctx.profile.uid });
 
-      // Persist newly uploaded materials cleanly
+      // Release transient pageImages & large raw text buffers from temporary extraction sources immediately
+      if (Array.isArray(sources)) {
+        for (const s of sources) {
+          if (s.pageImages) s.pageImages.length = 0;
+          s.text = "";
+        }
+        sources.length = 0;
+      }
+
+      // Persist newly uploaded materials cleanly (store compact text cap to minimize browser memory/storage usage)
       if (newlyCreatedMaterials.length) {
         await mutateState((s) => {
           for (const mat of newlyCreatedMaterials) {
             mat.subjectName = analysis.subjectName || mat.subjectName;
+            mat.extractedText = String(mat.extractedText || "").slice(0, 8000);
             s.materials = [mat, ...(s.materials || []).filter((x) => x.id !== mat.id)];
           }
         });
@@ -753,11 +763,15 @@ window.StudySpace.ViewsAcademic = (() => {
               moduleNumber: q.moduleNumber || "",
               moduleName: q.moduleName || "",
               originalNumber: q.originalNumber || "",
-              duplicateOf: q.duplicateOf || null,
+              relatedTo: q.relatedTo || q.duplicateOf || null,
+              duplicateOf: null,
               topicName: q.topicName || "",
               question: q.question,
               part: q.part || "Part B",
-              marks: q.marks || "5M",
+              marks: q.marks || (String(q.part || "").toUpperCase().includes("PART C") ? "2M" : "5M"),
+              officialMarks: q.officialMarks || (String(q.part || "").toUpperCase().includes("PART C") ? "2M" : "5M"),
+              marksConflict: Boolean(q.marksConflict),
+              marksConflictReason: q.marksConflictReason || "",
               sourceRef: q.sourceRef || "",
               pageNumber: q.pageNumber || null,
               hasDiagram: Boolean(q.hasDiagram),

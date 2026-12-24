@@ -10,14 +10,125 @@
 window.StudySpace = window.StudySpace || {};
 
 window.StudySpace.PdfGenerator = (() => {
-  function safeAscii(str) {
+  let customFontLoader = null;
+
+  function setFontLoader(loaderFn) {
+    customFontLoader = typeof loaderFn === "function" ? loaderFn : null;
+  }
+
+  function normalizeUnicodeText(str) {
     return String(str || "")
       .replace(/[\u2018\u2019]/g, "'")
       .replace(/[\u201C\u201D]/g, '"')
       .replace(/[\u2013\u2014]/g, "-")
-      .replace(/\u2192/g, "->")
-      .replace(/\u2022/g, "*")
-      .replace(/[^\x20-\x7E\n\r\t]/g, " ");
+      .replace(/\r\n/g, "\n")
+      .replace(/\uFFFD/g, "");
+  }
+
+  function safeAscii(str) {
+    return normalizeUnicodeText(str);
+  }
+
+  function arrayBufferToBase64(buf) {
+    const bytes = new Uint8Array(buf);
+    const chunkSize = 0x8000;
+    const parts = [];
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
+    }
+    return btoa(parts.join(""));
+  }
+
+  async function ensureUnicodeFonts(pdf) {
+    if (!pdf || typeof pdf.addFileToVFS !== "function" || typeof pdf.addFont !== "function") {
+      return { hasUnicodeFonts: false, bodyFont: "helvetica", monoFont: "courier" };
+    }
+    try {
+      let regularB64 = null;
+      let boldB64 = null;
+      let monoB64 = null;
+
+      if (customFontLoader) {
+        const loaded = await customFontLoader();
+        regularB64 = loaded?.regular || null;
+        boldB64 = loaded?.bold || loaded?.regular || null;
+        monoB64 = loaded?.mono || loaded?.regular || null;
+      } else if (typeof fetch === "function") {
+        const base = window.location?.protocol === "file:" ? "http://127.0.0.1:8000/" : "";
+        const fetchB64 = async (relPath) => {
+          const res = await fetch(`${base}${relPath}`);
+          if (!res.ok) throw new Error(`Missing font ${relPath}`);
+          const buf = await res.arrayBuffer();
+          return arrayBufferToBase64(buf);
+        };
+        [regularB64, boldB64, monoB64] = await Promise.all([
+          fetchB64("assets/fonts/DejaVuSans.ttf"),
+          fetchB64("assets/fonts/DejaVuSans-Bold.ttf"),
+          fetchB64("assets/fonts/DejaVuSansMono.ttf")
+        ]);
+      }
+
+      if (regularB64 && boldB64 && monoB64) {
+        pdf.addFileToVFS("DejaVuSans.ttf", regularB64);
+        pdf.addFont("DejaVuSans.ttf", "DejaVuSans", "normal");
+        pdf.addFileToVFS("DejaVuSans-Bold.ttf", boldB64);
+        pdf.addFont("DejaVuSans-Bold.ttf", "DejaVuSans", "bold");
+        pdf.addFileToVFS("DejaVuSansMono.ttf", monoB64);
+        pdf.addFont("DejaVuSansMono.ttf", "DejaVuSansMono", "normal");
+        pdf.addFont("DejaVuSansMono.ttf", "DejaVuSansMono", "bold");
+        // Clear temporary base64 references immediately for low memory footprint
+        regularB64 = null;
+        boldB64 = null;
+        monoB64 = null;
+        return { hasUnicodeFonts: true, bodyFont: "DejaVuSans", monoFont: "DejaVuSansMono" };
+      }
+    } catch (err) {
+      console.warn("Unicode TTF font load failed:", err?.message || err);
+    }
+    return { hasUnicodeFonts: false, bodyFont: "helvetica", monoFont: "courier" };
+  }
+
+  function validatePdfUnicodeSupport(pdf, docData, fontInfo) {
+    const collected = [];
+    const pushVal = (v) => {
+      if (v) collected.push(String(v));
+    };
+    pushVal(docData.subjectName);
+    pushVal(docData.moduleName);
+    (docData.items || []).forEach((it) => {
+      pushVal(it.question);
+      (it.answerBlocks || []).forEach((b) => {
+        pushVal(b.heading);
+        pushVal(b.text);
+        (b.points || []).forEach(pushVal);
+        pushVal(b.code);
+        pushVal(b.sampleIo);
+        pushVal(b.diagram);
+        if (b.table) {
+          (b.table.headers || []).forEach(pushVal);
+          (b.table.rows || []).flat().forEach(pushVal);
+        }
+      });
+    });
+
+    const combined = collected.join("\n");
+    if (combined.includes("\uFFFD")) {
+      throw new Error("PDF validation failed: corrupted replacement character detected in content.");
+    }
+
+    const nonAsciiMath = combined.match(/[^\x00-\x7F\n\r\t]/g) || [];
+    if (nonAsciiMath.length > 0 && !fontInfo.hasUnicodeFonts && typeof pdf.addFileToVFS === "function") {
+      throw new Error("Unicode math font (DejaVuSans) could not be embedded to render mathematical symbols accurately.");
+    }
+    if (fontInfo.hasUnicodeFonts && typeof pdf.getTextWidth === "function") {
+      pdf.setFont(fontInfo.bodyFont, "normal");
+      const uniqueSymbols = Array.from(new Set(nonAsciiMath)).slice(0, 60);
+      for (const ch of uniqueSymbols) {
+        if (pdf.getTextWidth(ch) <= 0) {
+          throw new Error(`Missing PDF font glyph coverage for symbol: ${ch}`);
+        }
+      }
+    }
   }
 
   function activityTitle(activity) {
@@ -313,7 +424,7 @@ window.StudySpace.PdfGenerator = (() => {
     return `<div class="a4-preview-sheet">${header}<div class="a4-preview-body">${body}</div></div>`;
   }
 
-  function generateAcademicPdf(docData) {
+  async function generateAcademicPdf(docData) {
     const jspdfObj = window.jspdf;
     if (!jspdfObj || !jspdfObj.jsPDF) {
       openPrintableFallback(docData);
@@ -322,6 +433,12 @@ window.StudySpace.PdfGenerator = (() => {
 
     const { jsPDF } = jspdfObj;
     const pdf = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
+    const fontInfo = await ensureUnicodeFonts(pdf);
+    validatePdfUnicodeSupport(pdf, docData, fontInfo);
+
+    const BODY_FONT = fontInfo.bodyFont;
+    const MONO_FONT = fontInfo.monoFont;
+    const isBwQa = docData.activity === "qa";
 
     const pageWidth = 210;
     const pageHeight = 297;
@@ -329,32 +446,49 @@ window.StudySpace.PdfGenerator = (() => {
     const maxWidth = pageWidth - margin * 2;
     let y = 20;
 
+    const INK_PRIMARY = [0, 0, 0];
+    const INK_MUTED = isBwQa ? [40, 40, 40] : [100, 116, 139];
+    const LINE_COLOR = isBwQa ? [40, 40, 40] : [226, 232, 240];
+
     const addRunningHeader = () => {
+      if (isBwQa) {
+        pdf.setFont(BODY_FONT, "bold");
+        pdf.setFontSize(8.5);
+        pdf.setTextColor(0, 0, 0);
+        pdf.text(normalizeUnicodeText(`SEMESTERVERSE  |  ${docData.subjectName || "Subject"}`), margin, 10);
+        pdf.setFont(BODY_FONT, "normal");
+        pdf.text(normalizeUnicodeText(`${docData.moduleName || "Module"}${docData.partSection ? `  |  ${docData.partSection}` : ""}`), pageWidth - margin, 10, { align: "right" });
+        pdf.setDrawColor(0, 0, 0);
+        pdf.setLineWidth(0.25);
+        pdf.line(margin, 13, pageWidth - margin, 13);
+        return;
+      }
       pdf.setFillColor(248, 250, 252);
       pdf.rect(0, 0, pageWidth, 12, "F");
-      pdf.setFont("helvetica", "bold");
+      pdf.setFont(BODY_FONT, "bold");
       pdf.setFontSize(8.5);
       pdf.setTextColor(100, 116, 139);
-      pdf.text(safeAscii(`SemesterVerse • ${docData.subjectName || "Subject"}`), margin, 8);
-      pdf.setFont("helvetica", "normal");
-      pdf.text(safeAscii(docData.moduleName || "Module"), pageWidth - margin, 8, { align: "right" });
+      pdf.text(normalizeUnicodeText(`SemesterVerse • ${docData.subjectName || "Subject"}`), margin, 8);
+      pdf.setFont(BODY_FONT, "normal");
+      pdf.text(normalizeUnicodeText(docData.moduleName || "Module"), pageWidth - margin, 8, { align: "right" });
       pdf.setDrawColor(226, 232, 240);
       pdf.line(margin, 12, pageWidth - margin, 12);
     };
 
     const ensureSpace = (needed = 14) => {
-      if (y + needed > pageHeight - 18) {
+      if (y + needed > pageHeight - 19) {
         pdf.addPage();
         addRunningHeader();
-        y = 20;
+        y = 19;
       }
     };
 
-    const writeWrapped = (text, fontSize = 10, color = [30, 41, 59], indent = 0, bold = false, lineGap = 4.6) => {
-      pdf.setFont("helvetica", bold ? "bold" : "normal");
+    const writeWrapped = (text, fontSize = 10, color = INK_PRIMARY, indent = 0, bold = false, lineGap = 4.6) => {
+      const targetColor = isBwQa ? INK_PRIMARY : color;
+      pdf.setFont(BODY_FONT, bold ? "bold" : "normal");
       pdf.setFontSize(fontSize);
-      pdf.setTextColor(color[0], color[1], color[2]);
-      const lines = pdf.splitTextToSize(safeAscii(text), maxWidth - indent);
+      pdf.setTextColor(targetColor[0], targetColor[1], targetColor[2]);
+      const lines = pdf.splitTextToSize(normalizeUnicodeText(text), maxWidth - indent);
       for (const line of lines) {
         ensureSpace(lineGap + 2);
         pdf.text(line, margin + indent, y);
@@ -363,10 +497,12 @@ window.StudySpace.PdfGenerator = (() => {
     };
 
     const drawDiagramBox = (diagramText, labelText = "DIAGRAM / FLOWCHART") => {
-      const clean = safeAscii(diagramText || "");
+      const clean = normalizeUnicodeText(diagramText || "");
       if (!clean) return;
+      pdf.setFont(MONO_FONT, "normal");
+      pdf.setFontSize(8.5);
       const lines = pdf.splitTextToSize(clean, maxWidth - 10);
-      const lineStep = 4.4;
+      const lineStep = 4.3;
       let idx = 0;
       let firstChunk = true;
 
@@ -375,26 +511,32 @@ window.StudySpace.PdfGenerator = (() => {
         if (availableH < 22) {
           pdf.addPage();
           addRunningHeader();
-          y = 20;
+          y = 19;
         }
         const maxLinesHere = Math.max(2, Math.floor((pageHeight - 20 - y - (firstChunk ? 10 : 6)) / lineStep));
         const chunk = lines.slice(idx, idx + maxLinesHere);
         const boxH = chunk.length * lineStep + (firstChunk ? 10 : 6);
 
-        pdf.setFillColor(245, 243, 255);
-        pdf.setDrawColor(196, 181, 253);
-        pdf.roundedRect(margin, y, maxWidth, boxH, 2.5, 2.5, "FD");
+        if (isBwQa) {
+          pdf.setDrawColor(0, 0, 0);
+          pdf.setLineWidth(0.25);
+          pdf.rect(margin, y, maxWidth, boxH, "S");
+        } else {
+          pdf.setFillColor(245, 243, 255);
+          pdf.setDrawColor(196, 181, 253);
+          pdf.roundedRect(margin, y, maxWidth, boxH, 2.5, 2.5, "FD");
+        }
         let dy = y + 5.5;
         if (firstChunk) {
-          pdf.setFont("courier", "bold");
+          pdf.setFont(MONO_FONT, "bold");
           pdf.setFontSize(8.5);
-          pdf.setTextColor(91, 33, 182);
-          pdf.text(safeAscii(labelText), margin + 4, dy);
+          pdf.setTextColor(0, 0, 0);
+          pdf.text(normalizeUnicodeText(labelText), margin + 4, dy);
           dy += 4.5;
         }
-        pdf.setFont("courier", "normal");
-        pdf.setFontSize(9);
-        pdf.setTextColor(51, 65, 85);
+        pdf.setFont(MONO_FONT, "normal");
+        pdf.setFontSize(8.5);
+        pdf.setTextColor(0, 0, 0);
         for (const ln of chunk) {
           pdf.text(ln, margin + 4, dy);
           dy += lineStep;
@@ -410,27 +552,37 @@ window.StudySpace.PdfGenerator = (() => {
       if (!rows || !rows.length) return;
       const colW = maxWidth / headers.length;
       ensureSpace(16);
-      pdf.setFillColor(239, 246, 255);
-      pdf.setDrawColor(191, 219, 254);
-      pdf.rect(margin, y, maxWidth, 7.5, "FD");
-      pdf.setFont("helvetica", "bold");
+      if (isBwQa) {
+        pdf.setDrawColor(0, 0, 0);
+        pdf.setLineWidth(0.3);
+        pdf.rect(margin, y, maxWidth, 7.5, "S");
+      } else {
+        pdf.setFillColor(239, 246, 255);
+        pdf.setDrawColor(191, 219, 254);
+        pdf.rect(margin, y, maxWidth, 7.5, "FD");
+      }
+      pdf.setFont(BODY_FONT, "bold");
       pdf.setFontSize(9);
-      pdf.setTextColor(30, 64, 175);
+      pdf.setTextColor(0, 0, 0);
       headers.forEach((h, i) => {
-        pdf.text(safeAscii(h).slice(0, 32), margin + i * colW + 2, y + 5.2);
+        pdf.text(normalizeUnicodeText(h).slice(0, 32), margin + i * colW + 2, y + 5.2);
       });
       y += 7.5;
 
       for (const row of rows) {
-        const cellLines = row.map((cell) => pdf.splitTextToSize(safeAscii(cell), colW - 4));
+        pdf.setFont(BODY_FONT, "normal");
+        pdf.setFontSize(8.8);
+        const cellLines = row.map((cell) => pdf.splitTextToSize(normalizeUnicodeText(cell), colW - 4));
         const maxLines = Math.max(1, ...cellLines.map((c) => c.length));
         const rowH = maxLines * 4.4 + 4;
         ensureSpace(rowH + 2);
-        pdf.setDrawColor(226, 232, 240);
+        pdf.setDrawColor(isBwQa ? 0 : 226, isBwQa ? 0 : 232, isBwQa ? 0 : 240);
+        pdf.setLineWidth(0.2);
         pdf.rect(margin, y, maxWidth, rowH, "S");
-        pdf.setFont("helvetica", "normal");
-        pdf.setFontSize(8.8);
-        pdf.setTextColor(30, 41, 59);
+        for (let ci = 1; ci < headers.length; ci++) {
+          pdf.line(margin + ci * colW, y, margin + ci * colW, y + rowH);
+        }
+        pdf.setTextColor(0, 0, 0);
         cellLines.forEach((lines, colIdx) => {
           lines.forEach((ln, lineIdx) => {
             pdf.text(ln, margin + colIdx * colW + 2, y + 4.8 + lineIdx * 4.4);
@@ -441,35 +593,70 @@ window.StudySpace.PdfGenerator = (() => {
       y += 4;
     };
 
-    // Attractive Cover / Header Card on Page 1
-    pdf.setFillColor(243, 240, 255);
-    pdf.setDrawColor(216, 180, 254);
-    pdf.roundedRect(margin, 14, maxWidth, 42, 3, 3, "FD");
-    pdf.setFont("helvetica", "bold");
-    pdf.setFontSize(9.5);
-    pdf.setTextColor(124, 58, 237);
-    const subtitle = `${activityTitle(docData.activity).toUpperCase()}${docData.category || docData.depth ? `  |  ${docData.category || docData.depth}` : ""}`;
-    pdf.text(safeAscii(`SEMESTERVERSE  •  ${subtitle}`), margin + 6, 22);
+    if (isBwQa) {
+      // Official Print-Friendly Black-and-White SemesterVerse Header Blueprint
+      pdf.setTextColor(0, 0, 0);
+      pdf.setFont(BODY_FONT, "bold");
+      pdf.setFontSize(14);
+      pdf.text("SEMESTERVERSE", pageWidth / 2, 18, { align: "center" });
+      pdf.setFontSize(11.5);
+      pdf.text("QUESTION & ANSWERS", pageWidth / 2, 24.5, { align: "center" });
+      pdf.setDrawColor(0, 0, 0);
+      pdf.setLineWidth(0.45);
+      pdf.line(margin, 28, pageWidth - margin, 28);
 
-    pdf.setFontSize(16);
-    pdf.setTextColor(15, 23, 42);
-    const subjLine = `${docData.subjectName || "Academic Subject"}${docData.subjectCode ? ` (${docData.subjectCode})` : ""}`;
-    pdf.text(safeAscii(subjLine).slice(0, 56), margin + 6, 32);
+      pdf.setFontSize(10);
+      const subjText = `${docData.subjectName || "Subject"}${docData.subjectCode ? ` (${docData.subjectCode})` : ""}`;
+      pdf.setFont(BODY_FONT, "bold");
+      pdf.text("Subject:", margin, 35);
+      pdf.setFont(BODY_FONT, "normal");
+      pdf.text(normalizeUnicodeText(subjText), margin + 18, 35);
 
-    pdf.setFont("helvetica", "bold");
-    pdf.setFontSize(11.5);
-    pdf.setTextColor(37, 99, 235);
-    pdf.text(safeAscii(docData.moduleName || "Selected Module").slice(0, 74), margin + 6, 41);
+      pdf.setFont(BODY_FONT, "bold");
+      pdf.text("Module:", margin, 41);
+      pdf.setFont(BODY_FONT, "normal");
+      pdf.text(normalizeUnicodeText(docData.moduleName || "Module"), margin + 18, 41);
 
-    pdf.setFont("helvetica", "normal");
-    pdf.setFontSize(8.5);
-    pdf.setTextColor(100, 116, 139);
-    pdf.text(`Generated on ${new Date().toLocaleDateString()} • Module-Isolated Exam Preparation Material`, margin + 6, 50);
+      pdf.setFont(BODY_FONT, "bold");
+      pdf.text("Section:", margin, 47);
+      pdf.setFont(BODY_FONT, "normal");
+      const secText = docData.partSection || docData.category || "Selected Questions";
+      pdf.text(normalizeUnicodeText(secText), margin + 18, 47);
 
-    y = 64;
+      pdf.setLineWidth(0.3);
+      pdf.line(margin, 51, pageWidth - margin, 51);
+      y = 58;
+    } else {
+      // Preserved non-QA cover header
+      pdf.setFillColor(243, 240, 255);
+      pdf.setDrawColor(216, 180, 254);
+      pdf.roundedRect(margin, 14, maxWidth, 42, 3, 3, "FD");
+      pdf.setFont(BODY_FONT, "bold");
+      pdf.setFontSize(9.5);
+      pdf.setTextColor(124, 58, 237);
+      const subtitle = `${activityTitle(docData.activity).toUpperCase()}${docData.category || docData.depth ? `  |  ${docData.category || docData.depth}` : ""}`;
+      pdf.text(normalizeUnicodeText(`SEMESTERVERSE  •  ${subtitle}`), margin + 6, 22);
+
+      pdf.setFontSize(16);
+      pdf.setTextColor(15, 23, 42);
+      const subjLine = `${docData.subjectName || "Academic Subject"}${docData.subjectCode ? ` (${docData.subjectCode})` : ""}`;
+      pdf.text(normalizeUnicodeText(subjLine).slice(0, 56), margin + 6, 32);
+
+      pdf.setFont(BODY_FONT, "bold");
+      pdf.setFontSize(11.5);
+      pdf.setTextColor(37, 99, 235);
+      pdf.text(normalizeUnicodeText(docData.moduleName || "Selected Module").slice(0, 74), margin + 6, 41);
+
+      pdf.setFont(BODY_FONT, "normal");
+      pdf.setFontSize(8.5);
+      pdf.setTextColor(100, 116, 139);
+      pdf.text(`Generated on ${new Date().toLocaleDateString()} • Module-Isolated Exam Preparation Material`, margin + 6, 50);
+
+      y = 64;
+    }
 
     if (docData.missingNotice) {
-      writeWrapped(`Note: ${docData.missingNotice}`, 9.5, [180, 83, 9], 0, true);
+      writeWrapped(`Note: ${docData.missingNotice}`, 9.5, INK_MUTED, 0, true);
       y += 3;
     }
 
@@ -480,34 +667,30 @@ window.StudySpace.PdfGenerator = (() => {
         ensureSpace(34);
         const qLabel = String(item.originalNumber || item.number || idx + 1);
         const displayQNum = /^Q/i.test(qLabel) ? qLabel : `Q${qLabel}`;
-        pdf.setFillColor(248, 250, 252);
-        pdf.setDrawColor(226, 232, 240);
-        pdf.roundedRect(margin, y, maxWidth, 8, 2, 2, "FD");
-        pdf.setFont("helvetica", "bold");
-        pdf.setFontSize(10);
-        pdf.setTextColor(15, 23, 42);
-        pdf.text(safeAscii(displayQNum), margin + 3, y + 5.5);
-        pdf.setTextColor(37, 99, 235);
-        pdf.text(safeAscii(`${item.part || "Part B"}  |  ${item.marks || "5M"}`), pageWidth - margin - 3, y + 5.5, { align: "right" });
-        y += 11;
+        const marksRaw = String(item.marks || "5M").trim();
+        const marksExpanded = /^\d+M$/i.test(marksRaw) ? marksRaw.replace(/M$/i, " Marks") : marksRaw;
 
-        writeWrapped(item.question, 10.5, [15, 23, 42], 0, true);
-        if (item.sourceRef) {
-          writeWrapped(`Source: ${item.sourceRef}`, 8.3, [100, 116, 139], 0, false, 4.1);
-        }
+        writeWrapped(`${displayQNum}. ${item.question}`, 10.5, INK_PRIMARY, 0, true, 4.8);
+        writeWrapped(`Marks: ${marksExpanded}${item.part ? ` (${item.part})` : ""}`, 9.5, INK_PRIMARY, 0, true, 4.5);
+
         if (item.isIncompletePlaceholder || (item.validation && item.validation.passed === false)) {
-          writeWrapped("[Answer not completed — regenerate or verify this question before exam revision]", 9.2, [180, 83, 9], 2, true, 4.5);
+          writeWrapped("Answer: [Not completed — regenerate or verify this question]", 9.4, INK_PRIMARY, 0, true, 4.5);
         } else {
-          (item.answerBlocks || []).forEach((b) => {
+          writeWrapped("Answer:", 10, INK_PRIMARY, 0, true, 4.6);
+          (item.answerBlocks || []).forEach((b, bi) => {
             const stripMdBold = (s) => String(s || "").replace(/\*\*/g, "");
-            if (b.heading) writeWrapped(`${stripMdBold(b.heading)}:`, 9.8, [124, 58, 237], 2, true, 4.6);
-            if (b.text) writeWrapped(stripMdBold(b.text), 9.5, [51, 65, 85], 4, false, 4.5);
+            if (b.heading) {
+              const cleanHead = stripMdBold(b.heading);
+              const headingLine = /^\d+[.)]\s+/.test(cleanHead) ? cleanHead : `${bi + 1}. ${cleanHead}`;
+              writeWrapped(headingLine, 9.8, INK_PRIMARY, 2, true, 4.6);
+            }
+            if (b.text) writeWrapped(stripMdBold(b.text), 9.5, INK_PRIMARY, 5, false, 4.5);
             if (Array.isArray(b.points) && b.points.length) {
               b.points.forEach((pt, pi) => {
                 const subLines = stripMdBold(pt).split(/\n/);
-                writeWrapped(`${pi + 1}. ${subLines[0]}`, 9.4, [51, 65, 85], 6, false, 4.4);
+                writeWrapped(`${pi + 1}. ${subLines[0]}`, 9.4, INK_PRIMARY, 6, false, 4.4);
                 subLines.slice(1).forEach((sub) => {
-                  if (sub.trim()) writeWrapped(sub.trim(), 9.2, [71, 85, 105], 11, false, 4.3);
+                  if (sub.trim()) writeWrapped(sub.trim(), 9.2, INK_PRIMARY, 11, false, 4.3);
                 });
               });
             }
@@ -515,14 +698,24 @@ window.StudySpace.PdfGenerator = (() => {
               drawSimpleTable(b.table.headers, b.table.rows);
             }
             if (b.code) {
-              drawDiagramBox(`${b.code}${b.sampleIo ? `\n\nSAMPLE I/O:\n${b.sampleIo}` : ""}`, "PROGRAM / CODE");
+              drawDiagramBox(
+                `${b.code}${b.sampleIo ? `\n\nSample Input / Output:\n${b.sampleIo}` : ""}`,
+                "PROGRAM CODE"
+              );
             }
             if (b.diagram) {
-              drawDiagramBox(b.diagram, "DIAGRAM / FLOWCHART");
+              drawDiagramBox(b.diagram, "DIAGRAM");
             }
           });
         }
-        y += 4;
+        y += 3;
+        if (idx < itemsList.length - 1) {
+          ensureSpace(6);
+          pdf.setDrawColor(LINE_COLOR[0], LINE_COLOR[1], LINE_COLOR[2]);
+          pdf.setLineWidth(0.15);
+          pdf.line(margin, y, pageWidth - margin, y);
+          y += 5;
+        }
       });
     };
 
@@ -651,24 +844,51 @@ window.StudySpace.PdfGenerator = (() => {
       });
     }
 
-    // Consistent Footers with Page X of Y
+    // Consistent Footers: prevent left/right text overlap using exact width budget
     const pageCount = pdf.getNumberOfPages();
     for (let i = 1; i <= pageCount; i++) {
       pdf.setPage(i);
-      pdf.setDrawColor(226, 232, 240);
+      pdf.setDrawColor(isBwQa ? 0 : 226, isBwQa ? 0 : 232, isBwQa ? 0 : 240);
+      pdf.setLineWidth(0.2);
       pdf.line(margin, pageHeight - 13, pageWidth - margin, pageHeight - 13);
-      pdf.setFont("helvetica", "normal");
-      pdf.setFontSize(8.5);
-      pdf.setTextColor(148, 163, 184);
-      pdf.text("SemesterVerse Academic Preparation System", margin, pageHeight - 8);
-      pdf.text(`Page ${i} of ${pageCount}`, pageWidth - margin, pageHeight - 8, { align: "right" });
+      pdf.setFont(BODY_FONT, "normal");
+      pdf.setFontSize(8);
+      pdf.setTextColor(isBwQa ? 0 : 148, isBwQa ? 0 : 163, isBwQa ? 0 : 184);
+      const leftFooter = "SemesterVerse Academic Preparation System";
+      pdf.text(leftFooter, margin, pageHeight - 8);
+      if (isBwQa) {
+        const leftW = typeof pdf.getTextWidth === "function" ? pdf.getTextWidth(leftFooter) : 64;
+        const maxRightW = Math.max(45, maxWidth - leftW - 10);
+        const pageSuffix = ` | Page ${i} / ${pageCount}`;
+        const rawMeta = normalizeUnicodeText(`${docData.subjectName || "Subject"} | ${docData.moduleName || "Module"}`);
+        let clippedMeta = rawMeta;
+        if (typeof pdf.getTextWidth === "function") {
+          while (clippedMeta.length > 12 && pdf.getTextWidth(`${clippedMeta}...${pageSuffix}`) > maxRightW) {
+            clippedMeta = clippedMeta.slice(0, -1).trim();
+          }
+          if (clippedMeta.length < rawMeta.length) clippedMeta += "...";
+        } else if (clippedMeta.length > 36) {
+          clippedMeta = `${clippedMeta.slice(0, 33).trim()}...`;
+        }
+        pdf.text(`${clippedMeta}${pageSuffix}`, pageWidth - margin, pageHeight - 8, { align: "right" });
+      } else {
+        pdf.text(`Page ${i} of ${pageCount}`, pageWidth - margin, pageHeight - 8, { align: "right" });
+      }
     }
 
-    const cleanSlug = safeAscii(`${docData.subjectName || "Subject"}_${docData.moduleName || "Module"}_${docData.activity || "Notes"}`)
-      .replace(/[^a-zA-Z0-9]+/g, "_")
-      .replace(/^_+|_+$/g, "");
-    pdf.save(`${cleanSlug}.pdf`);
-    return true;
+    let fileName = docData.outputFilename || "";
+    if (!fileName && docData.partSection) {
+      const partSlug = String(docData.partSection).trim().replace(/\s+/g, "_");
+      fileName = `SemesterVerse_${partSlug}.pdf`;
+    }
+    if (!fileName) {
+      const cleanSlug = safeAscii(`${docData.subjectName || "Subject"}_${docData.moduleName || "Module"}_${docData.activity || "Notes"}`)
+        .replace(/[^a-zA-Z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "");
+      fileName = `${cleanSlug}.pdf`;
+    }
+    pdf.save(fileName);
+    return fileName;
   }
 
   function openPrintableFallback(docData) {
@@ -718,6 +938,7 @@ window.StudySpace.PdfGenerator = (() => {
   }
 
   return {
+    setFontLoader,
     verifyDocumentQuality,
     renderAcademicPreviewHtml,
     generateAcademicPdf,

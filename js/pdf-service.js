@@ -272,9 +272,15 @@ window.StudySpace.PdfService = (() => {
         scannedPageNums.push(p);
       }
       pageTexts.push(`=== Page ${p} ===${hasGraphic ? "\n[Page contains embedded diagram/image]" : ""}\n${pageBody}`);
+      page.cleanup?.();
     }
 
     const rawBody = pageTexts.map((t) => t.replace(/^=== Page \d+ ===(?:\n\[Page contains embedded diagram\/image\])?\n?/i, "")).join("\n").trim();
+    // Guard against re-uploading previously generated SemesterVerse Answer PDFs as original Question Banks
+    if (/SemesterVerse\s+Academic\s+Preparation\s+System/i.test(rawBody.slice(0, 1500)) || (/\bSEMESTERVERSE\b/.test(rawBody.slice(0, 1500)) && /QUESTION\s*&\s*ANSWERS/i.test(rawBody.slice(0, 1500)))) {
+      throw new Error("This file appears to be a previously generated SemesterVerse Answer PDF. Please upload the original Question Bank PDF instead.");
+    }
+
     const combinedText = pageTexts.join("\n").trim();
     const isScanned = rawBody.length < 120 || scannedPageNums.length > 0;
     const pageImages = [];
@@ -285,8 +291,12 @@ window.StudySpace.PdfService = (() => {
         const page = await pdf.getPage(pNum);
         const jpeg = await renderPageToJpeg(page);
         pageImages.push({ pageNumber: pNum, dataUrl: jpeg });
+        page.cleanup?.();
       }
     }
+
+    await pdf.cleanup?.();
+    await pdf.destroy?.();
 
     return {
       text: combinedText,

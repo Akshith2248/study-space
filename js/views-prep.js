@@ -33,12 +33,38 @@ window.StudySpace.ViewsPrep = (() => {
     important: { title: "Important Questions" }
   };
 
+  const PART_SELECTION_OPTIONS = [
+    "All Parts",
+    "Part A",
+    "Part B",
+    "Part C",
+    "Part A + Part B",
+    "Part A + Part C",
+    "Part B + Part C"
+  ];
+
+  function resolveSelectedParts(selection) {
+    const sel = String(selection || "All Parts").trim();
+    if (sel === "All Parts") return ["Part A", "Part B", "Part C"];
+    const out = [];
+    if (sel.includes("Part A")) out.push("Part A");
+    if (sel.includes("Part B")) out.push("Part B");
+    if (sel.includes("Part C")) out.push("Part C");
+    return out.length ? out : ["Part A", "Part B", "Part C"];
+  }
+
+  function isPartSelected(questionPart, selection) {
+    const norm = String(questionPart || "Part B").trim().toLowerCase();
+    return resolveSelectedParts(selection).some((p) => p.toLowerCase() === norm);
+  }
+
   let workflowState = {
     activity: "qa",
     subjectId: null,
     moduleId: null,
     qaCategory: "All Parts",
     qaDetail: "Detailed explanation",
+    includeCode: "No",
     codingLanguage: "C",
     selectedQIds: new Set(),
     generatingQIds: new Set(),
@@ -151,8 +177,8 @@ window.StudySpace.ViewsPrep = (() => {
       <div class="sv-steps-pills">
         <span class="sv-step-pill ${stepDone1 ? "done" : "active"}">1. Subject</span>
         <span class="sv-step-pill ${stepDone2 ? "done" : stepDone1 ? "active" : ""}">2. Module</span>
-        <span class="sv-step-pill ${stepDone4 ? "done" : stepDone2 ? "active" : ""}">3. Generate</span>
-        <span class="sv-step-pill ${stepDone4 ? "active" : ""}">4. Preview &amp; PDF</span>
+        <span class="sv-step-pill ${stepDone4 ? "done" : stepDone2 ? "active" : ""}">3. Extract &amp; Generate</span>
+        <span class="sv-step-pill ${stepDone4 ? "active" : ""}">4. ${safeActivity === "qa" ? "Download PDFs" : "Preview &amp; PDF"}</span>
       </div>
 
       ${
@@ -283,48 +309,64 @@ window.StudySpace.ViewsPrep = (() => {
     if (workflowState.generatedDoc) {
       document.getElementById("downloadGeneratedPdfBtn")?.addEventListener("click", async () => {
         const docData = workflowState.generatedDoc;
-        generateAcademicPdf(docData);
-        const record = buildGeneratedPdfRecord({
-          activity: docData.activity,
-          subjectName: docData.subjectName,
-          subjectCode: docData.subjectCode,
-          moduleNumber: selectedModule?.moduleNumber || "",
-          moduleName: docData.moduleName,
-          title: `${docData.subjectName} – ${docData.moduleName} (${META_SHORT(docData.activity)})`,
-          depthLabel: docData.depth || "",
-          categoryLabel: docData.category || "",
-          contentPayload: docData
-        });
-        await mutateState((s) => {
-          s.generatedPdfs = [record, ...(s.generatedPdfs || [])].slice(0, 30);
-        });
-        showToast("Complete A4 PDF downloaded & saved to My PDFs!");
+        try {
+          if (docData.activity === "qa" && Array.isArray(docData.partDocs) && docData.partDocs.length > 0) {
+            const downloadedFiles = [];
+            for (const pDoc of docData.partDocs) {
+              const fname = await generateAcademicPdf(pDoc);
+              if (fname) downloadedFiles.push(fname);
+              const record = buildGeneratedPdfRecord({
+                activity: "qa",
+                subjectName: pDoc.subjectName,
+                subjectCode: pDoc.subjectCode,
+                moduleNumber: selectedModule?.moduleNumber || "",
+                moduleName: `${pDoc.moduleName} (${pDoc.partSection})`,
+                title: `${pDoc.subjectName} – ${pDoc.moduleName} (${pDoc.partSection})`,
+                categoryLabel: pDoc.partSection,
+                contentPayload: null
+              });
+              await mutateState((s) => {
+                s.generatedPdfs = [record, ...(s.generatedPdfs || [])].slice(0, 30);
+              });
+              await new Promise((r) => setTimeout(r, 250));
+            }
+            showToast(`Downloaded ${downloadedFiles.join(", ")}!`);
+            return;
+          }
+
+          await generateAcademicPdf(docData);
+          const record = buildGeneratedPdfRecord({
+            activity: docData.activity,
+            subjectName: docData.subjectName,
+            subjectCode: docData.subjectCode,
+            moduleNumber: selectedModule?.moduleNumber || "",
+            moduleName: docData.moduleName,
+            title: `${docData.subjectName} – ${docData.moduleName} (${META_SHORT(docData.activity)})`,
+            depthLabel: docData.depth || "",
+            categoryLabel: docData.category || "",
+            contentPayload: docData.activity === "qa" ? null : docData
+          });
+          await mutateState((s) => {
+            s.generatedPdfs = [record, ...(s.generatedPdfs || [])].slice(0, 30);
+          });
+          showToast("Complete A4 PDF downloaded & saved to My PDFs!");
+        } catch (err) {
+          showToast(err?.message || "PDF export failed.", "warning");
+        }
       });
 
-      document.getElementById("downloadFullSubjectQaBtn")?.addEventListener("click", () => {
-        if (!selectedSubject) return;
-        const moduleSections = (selectedSubject.modules || [])
-          .map((m) => {
-            const mQs = (state.questions || []).filter(
-              (q) => q.subjectId === selectedSubject.id && q.moduleId === m.id && q.answerResult
-            );
-            return {
-              moduleName: m.name,
-              items: mQs.map((q) => q.answerResult)
-            };
-          })
-          .filter((sec) => sec.items.length > 0);
-
-        if (!moduleSections.length) {
-          showToast("Generate answers for at least one module first.", "warning");
-          return;
-        }
-        generateCompleteSubjectQaPdf({
-          subjectName: selectedSubject.name,
-          subjectCode: selectedSubject.code || "",
-          moduleSections
+      root.querySelectorAll("[data-download-part]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const targetPart = btn.dataset.downloadPart;
+          const partDoc = (workflowState.generatedDoc?.partDocs || []).find((p) => p.partSection === targetPart);
+          if (!partDoc) return;
+          try {
+            const fname = await generateAcademicPdf(partDoc);
+            showToast(`Downloaded ${fname || targetPart} PDF!`);
+          } catch (err) {
+            showToast(err?.message || `Failed to export ${targetPart} PDF.`, "warning");
+          }
         });
-        showToast(`Complete Subject Q&A PDF exported (${moduleSections.length} module(s))!`);
       });
     }
   }
@@ -344,32 +386,56 @@ window.StudySpace.ViewsPrep = (() => {
   }
 
   function buildModuleDocFromSavedQuestions(subject, mod, qs) {
-    const items = (qs || []).map((q, idx) => {
-      const origNum = String(q.originalNumber || `Q${idx + 1}`);
-      if (isValidCompletedAnswer(q)) {
-        return q.answerResult;
-      }
-      return {
-        number: origNum,
-        originalNumber: origNum,
-        question: q.question,
-        part: q.part || "Part B",
-        marks: q.marks || "5M",
-        sourceRef: q.pageNumber ? `${q.sourceRef || "QB"} (p.${q.pageNumber})` : (q.sourceRef || "QB"),
-        isIncompletePlaceholder: true,
-        answerBlocks: [
-          {
-            heading: "Status",
-            text: q.needsReview
-              ? "Question marked Needs Review — verify extracted wording and generate."
-              : workflowState.failedQIds.has(q.id)
-              ? `Answer generation failed (${workflowState.failedMessages[q.id] || "Retry required"}) — not completed.`
-              : "Answer not yet generated."
-          }
-        ]
-      };
-    });
+    const selectedParts = resolveSelectedParts(workflowState.qaCategory);
+    const buildItemsForList = (list) =>
+      list.map((q, idx) => {
+        const origNum = String(q.originalNumber || `Q${idx + 1}`);
+        if (isValidCompletedAnswer(q)) {
+          return q.answerResult;
+        }
+        return {
+          number: origNum,
+          originalNumber: origNum,
+          question: q.question,
+          part: q.part || "Part B",
+          marks: q.marks || (String(q.part || "").toUpperCase().includes("PART C") ? "2M" : "5M"),
+          sourceRef: q.pageNumber ? `${q.sourceRef || "QB"} (p.${q.pageNumber})` : (q.sourceRef || "QB"),
+          isIncompletePlaceholder: true,
+          answerBlocks: [
+            {
+              heading: "Status",
+              text: q.needsReview
+                ? "Question marked Needs Review — verify extracted wording and generate."
+                : workflowState.failedQIds.has(q.id)
+                ? `Answer generation failed (${workflowState.failedMessages[q.id] || "Retry required"}) — not completed.`
+                : "Answer not yet generated."
+            }
+          ]
+        };
+      });
 
+    // Build separate per-part documents strictly isolating Part A (5M), Part B (5M), and Part C (2M)
+    const partDocs = selectedParts
+      .map((partName) => {
+        const partQs = (qs || []).filter((q) => String(q.part || "Part B").toLowerCase() === partName.toLowerCase());
+        if (!partQs.length) return null;
+        const partCompleted = partQs.filter(isValidCompletedAnswer).length;
+        return {
+          activity: "qa",
+          subjectName: subject.name,
+          subjectCode: subject.code || "",
+          moduleName: mod.name,
+          partSection: partName,
+          category: partName,
+          outputFilename: `SemesterVerse_${partName.replace(/\s+/g, "_")}.pdf`,
+          completedCount: partCompleted,
+          totalQuestionsCount: partQs.length,
+          items: buildItemsForList(partQs)
+        };
+      })
+      .filter(Boolean);
+
+    const items = buildItemsForList(qs || []);
     const completedCount = (qs || []).filter(isValidCompletedAnswer).length;
     return {
       activity: "qa",
@@ -380,6 +446,7 @@ window.StudySpace.ViewsPrep = (() => {
       detailLevel: workflowState.qaDetail,
       completedCount,
       totalQuestionsCount: (qs || []).length,
+      partDocs,
       items
     };
   }
@@ -392,13 +459,14 @@ window.StudySpace.ViewsPrep = (() => {
 
     if (activity === "qa") {
       const cat = workflowState.qaCategory;
-      const filteredQs = modQuestions.filter(
-        (q) => cat === "All Parts" || String(q.part || "").toLowerCase() === cat.toLowerCase()
-      );
+      const filteredQs = modQuestions.filter((q) => isPartSelected(q.part, cat));
       const answeredCount = filteredQs.filter((q) => isValidCompletedAnswer(q)).length;
-      const flaggedCount = filteredQs.filter((q) => Boolean(q.answerResult) && q.answerResult.validation && q.answerResult.validation.passed === false).length;
       const failedCount = filteredQs.filter((q) => workflowState.failedQIds.has(q.id)).length;
       const reviewCount = filteredQs.filter((q) => Boolean(q.needsReview)).length;
+      const conflictCount = modQuestions.filter((q) => Boolean(q.marksConflict)).length;
+      const partACnt = modQuestions.filter((q) => String(q.part || "").toUpperCase() === "PART A").length;
+      const partBCnt = modQuestions.filter((q) => String(q.part || "").toUpperCase() === "PART B").length;
+      const partCCnt = modQuestions.filter((q) => String(q.part || "").toUpperCase() === "PART C").length;
       const selectedCount = filteredQs.filter((q) => workflowState.selectedQIds.has(q.id)).length;
       const bp = workflowState.batchProgress;
       const bpPct = bp && bp.total ? Math.round((bp.done / bp.total) * 100) : 0;
@@ -407,19 +475,31 @@ window.StudySpace.ViewsPrep = (() => {
         <section class="card" style="margin-bottom: 18px;">
           <div class="card-header">
             <div>
-              <h3 class="card-title">Step 3: ${esc(mod.name)} — Questions (${filteredQs.length})</h3>
+              <h3 class="card-title">Step 3: ${esc(mod.name)} — Question Manifest (${filteredQs.length})</h3>
             </div>
             <div style="display: flex; gap: 6px; flex-wrap: wrap;">
               ${reviewCount ? `<span class="badge badge-medium">${reviewCount} Needs Review</span>` : ""}
+              ${conflictCount ? `<span class="badge badge-medium">${conflictCount} Marks Conflict</span>` : ""}
               <span class="badge badge-green">${answeredCount} / ${filteredQs.length} Generated</span>
             </div>
           </div>
 
-          <div class="form-grid" style="grid-template-columns: repeat(3, minmax(0, 1fr));">
+          <div style="display: flex; gap: 8px; flex-wrap: wrap; font-size: 0.78rem; color: var(--text-secondary); background: var(--bg-subtle); border: 1px solid var(--border-light); padding: 8px 12px; border-radius: 10px; margin-bottom: 12px;">
+            <span><strong>Stage 1 Manifest:</strong></span>
+            <span>Part A (5M): <strong>${partACnt}</strong></span>
+            <span>•</span>
+            <span>Part B (5M): <strong>${partBCnt}</strong></span>
+            <span>•</span>
+            <span>Part C (2M): <strong>${partCCnt}</strong></span>
+            <span>•</span>
+            <span>Ready: <strong>${modQuestions.length - reviewCount}</strong>/${modQuestions.length}</span>
+          </div>
+
+          <div class="form-grid" style="grid-template-columns: repeat(4, minmax(0, 1fr));">
             <div class="form-group">
-              <label for="qaCategorySel">Category</label>
+              <label for="qaCategorySel">Select Parts (Optional)</label>
               <select id="qaCategorySel" class="select-control">
-                ${["All Parts", "Part A", "Part B", "Part C"]
+                ${PART_SELECTION_OPTIONS
                   .map((opt) => `<option value="${opt}" ${workflowState.qaCategory === opt ? "selected" : ""}>${opt}</option>`)
                   .join("")}
               </select>
@@ -433,8 +513,15 @@ window.StudySpace.ViewsPrep = (() => {
               </select>
             </div>
             <div class="form-group">
-              <label for="qaCodingLangSel">Coding Language (if code needed)</label>
-              <select id="qaCodingLangSel" class="select-control">
+              <label for="qaIncludeCodeSel">Include Programming Code</label>
+              <select id="qaIncludeCodeSel" class="select-control">
+                <option value="No" ${workflowState.includeCode === "No" ? "selected" : ""}>No (Algorithms / Theory Only)</option>
+                <option value="Yes" ${workflowState.includeCode === "Yes" ? "selected" : ""}>Yes (When Question Requires)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="qaCodingLangSel">Coding Language</label>
+              <select id="qaCodingLangSel" class="select-control" ${workflowState.includeCode === "No" ? "disabled" : ""}>
                 ${["C", "Python", "Java", "C++"]
                   .map((lang) => `<option value="${lang}" ${workflowState.codingLanguage === lang ? "selected" : ""}>${lang}</option>`)
                   .join("")}
@@ -474,10 +561,10 @@ window.StudySpace.ViewsPrep = (() => {
               : `
                 <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px;">
                   <button type="button" class="btn btn-primary" id="qaGenModuleBtn" ${workflowState.loading ? "disabled" : ""}>
-                    ${workflowState.loading ? "Generating..." : "Generate Whole Module"}
+                    ${workflowState.loading ? "Generating..." : `Generate Selected Parts (${filteredQs.length})`}
                   </button>
                   <button type="button" class="btn btn-secondary" id="qaGenSelectedBtn" ${workflowState.loading || selectedCount === 0 ? "disabled" : ""}>
-                    Generate Selected (${selectedCount})
+                    Generate Checked (${selectedCount})
                   </button>
                   ${
                     failedCount > 0
@@ -486,7 +573,7 @@ window.StudySpace.ViewsPrep = (() => {
                   }
                   ${
                     answeredCount > 0
-                      ? `<button type="button" class="btn btn-secondary" id="qaPreviewModuleBtn">Preview Complete Module PDF (${answeredCount})</button>`
+                      ? `<button type="button" class="btn btn-secondary" id="qaPrepareDownloadBtn">Prepare Direct PDF Downloads (${answeredCount})</button>`
                       : ""
                   }
                 </div>
@@ -522,14 +609,16 @@ window.StudySpace.ViewsPrep = (() => {
                           <div class="sv-qa-main">
                             <div class="sv-qa-meta">
                               <strong>${esc(qNum)}</strong>
-                              <span class="badge badge-blue">${esc(q.marks || "5M")}</span>
+                              <span class="badge badge-blue">${esc(q.marks || (String(q.part || "").toUpperCase().includes("PART C") ? "2M" : "5M"))}</span>
                               <span class="badge badge-purple">${esc(q.part || "Part B")}</span>
+                              ${q.marksConflict ? `<span class="badge badge-medium" title="${esc(q.marksConflictReason || "")}">Marks Conflict</span>` : ""}
                               ${q.pageNumber ? `<span class="badge badge-neutral">p.${esc(q.pageNumber)}</span>` : ""}
                               ${q.hasDiagram ? `<span class="badge badge-neutral">Diagram</span>` : ""}
-                              ${q.duplicateOf ? `<span class="badge badge-medium">Refer to ${esc(q.duplicateOf)}</span>` : ""}
+                              ${q.relatedTo ? `<span class="badge badge-neutral">Related: ${esc(q.relatedTo)}</span>` : ""}
                               ${statusBadge}
                             </div>
                             <div class="sv-qa-text">${esc(q.question)}</div>
+                            ${q.marksConflict && q.marksConflictReason ? `<div style="font-size: 0.76rem; color: var(--yellow-accent); margin-top: 3px;">${esc(q.marksConflictReason)}</div>` : ""}
                             ${needsRev && q.reviewReason ? `<div style="font-size: 0.76rem; color: var(--yellow-accent); margin-top: 3px;">${esc(q.reviewReason)}</div>` : ""}
                             ${isFail && workflowState.failedMessages[q.id] ? `<div style="font-size: 0.76rem; color: var(--red-accent); margin-top: 3px;">Error: ${esc(workflowState.failedMessages[q.id])}</div>` : ""}
                             ${val && !val.passed ? `<div style="font-size: 0.76rem; color: var(--yellow-accent); margin-top: 3px;">Validation: ${esc((val.issues || []).join("; "))}</div>` : ""}
@@ -645,9 +734,9 @@ window.StudySpace.ViewsPrep = (() => {
             </select>
           </div>
           <div class="form-group">
-            <label for="eqMarks">Marks</label>
+            <label for="eqMarks">Marks (Official: Part A/B = 5M, Part C = 2M)</label>
             <select id="eqMarks" class="select-control">
-              ${["2M", "5M", "10M"]
+              ${["5M", "2M", "10M"]
                 .map((m) => `<option value="${m}" ${(questionObj.marks || "5M") === m ? "selected" : ""}>${m}</option>`)
                 .join("")}
             </select>
@@ -674,6 +763,10 @@ window.StudySpace.ViewsPrep = (() => {
           target.question = newText;
           target.part = newPart;
           target.marks = newMarks;
+          const expected = String(newPart).toUpperCase().includes("PART C") ? "2M" : "5M";
+          target.officialMarks = expected;
+          target.marksConflict = newMarks !== expected;
+          target.marksConflictReason = target.marksConflict ? `Edited marks (${newMarks}) differ from official ${newPart} = ${expected}.` : "";
           target.needsReview = check.needsReview;
           target.reviewReason = check.reviewReason;
           target.answerResult = null;
@@ -715,23 +808,10 @@ window.StudySpace.ViewsPrep = (() => {
       return;
     }
 
-    const modAllQuestions = (state.questions || []).filter(
-      (q) => q.subjectId === subject.id && q.moduleId === mod.id
-    );
-
-    // Ensure canonical target runs before any duplicate question referencing it
+    // Every question runs in clean part/question order without omitting related questions
     const orderedQueue = [];
     const queuedIds = new Set();
     for (const q of eligibleToProcess) {
-      if (q.duplicateOf) {
-        const canonical = modAllQuestions.find(
-          (mq) => String(mq.originalNumber || "").toLowerCase() === String(q.duplicateOf).toLowerCase()
-        );
-        if (canonical && !isValidCompletedAnswer(canonical) && !canonical.needsReview && !queuedIds.has(canonical.id) && !workflowState.generatingQIds.has(canonical.id)) {
-          queuedIds.add(canonical.id);
-          orderedQueue.push(canonical);
-        }
-      }
       if (!queuedIds.has(q.id)) {
         queuedIds.add(q.id);
         orderedQueue.push(q);
@@ -827,6 +907,7 @@ window.StudySpace.ViewsPrep = (() => {
           question: q,
           detailLevel: workflowState.qaDetail,
           codingLanguage: workflowState.codingLanguage,
+          includeCode: workflowState.includeCode,
           moduleQuestions: (state.questions || []).filter((x) => x.subjectId === subject.id && x.moduleId === mod.id),
           abortSignal: abortController?.signal || null,
           onStreamChunk: ({ accumulatedText, elapsedMs }) => {
@@ -840,7 +921,7 @@ window.StudySpace.ViewsPrep = (() => {
         });
 
         // If academic answer validation failed (generic filler / missing code / short answer), regenerate ONCE with explicit feedback
-        if (res?.item && res.item.validation && res.item.validation.passed === false && !q.duplicateOf && !workflowState.stopRequested) {
+        if (res?.item && res.item.validation && res.item.validation.passed === false && !workflowState.stopRequested) {
           paintStreamDom(`${qLabel} validation caught issues (${res.item.validation.issues[0]}) — regenerating once...`);
           res = await generateSingleQaQuestionWithByok({
             uid: profile.uid,
@@ -855,6 +936,7 @@ window.StudySpace.ViewsPrep = (() => {
             question: q,
             detailLevel: workflowState.qaDetail,
             codingLanguage: workflowState.codingLanguage,
+            includeCode: workflowState.includeCode,
             moduleQuestions: (state.questions || []).filter((x) => x.subjectId === subject.id && x.moduleId === mod.id),
             abortSignal: abortController?.signal || null,
             validationFeedback: res.item.validation.issues,
@@ -892,10 +974,7 @@ window.StudySpace.ViewsPrep = (() => {
         }
 
         const partialFiltered = (state.questions || []).filter(
-          (x) =>
-            x.subjectId === subject.id &&
-            x.moduleId === mod.id &&
-            (workflowState.qaCategory === "All Parts" || String(x.part || "").toLowerCase() === workflowState.qaCategory.toLowerCase())
+          (x) => x.subjectId === subject.id && x.moduleId === mod.id && isPartSelected(x.part, workflowState.qaCategory)
         );
         workflowState.generatedDoc = buildModuleDocFromSavedQuestions(subject, mod, partialFiltered);
       } catch (err) {
@@ -921,37 +1000,26 @@ window.StudySpace.ViewsPrep = (() => {
       }
     };
 
-    // Process canonical questions sequentially (1 API request per question -> avoids rate limits & preserves Q1..Qn resume order)
-    const canonicalBatch = orderedQueue.filter((q) => !q.duplicateOf);
-    const duplicateBatch = orderedQueue.filter((q) => Boolean(q.duplicateOf));
-
+    // Process all eligible selected-part questions sequentially (1 API request per question -> avoids rate limits & preserves Q1..Qn resume order)
     const CONCURRENCY = 1;
     let cursor = 0;
     const workers = Array.from({ length: CONCURRENCY }, async () => {
-      while (cursor < canonicalBatch.length && !workflowState.stopRequested && !fatalStopReason) {
+      while (cursor < orderedQueue.length && !workflowState.stopRequested && !fatalStopReason) {
         const nextIdx = cursor++;
-        await runOneQuestion(canonicalBatch[nextIdx]);
-        if (cursor < canonicalBatch.length && !workflowState.stopRequested && !fatalStopReason) {
+        await runOneQuestion(orderedQueue[nextIdx]);
+        if (cursor < orderedQueue.length && !workflowState.stopRequested && !fatalStopReason) {
           await new Promise((r) => setTimeout(r, 300));
         }
       }
     });
     await Promise.all(workers);
 
-    for (const dupQ of duplicateBatch) {
-      if (workflowState.stopRequested || fatalStopReason) break;
-      await runOneQuestion(dupQ);
-    }
-
     if (fatalStopReason) {
       workflowState.batchError = fatalStopReason;
     }
 
     const updatedFiltered = (state.questions || []).filter(
-      (q) =>
-        q.subjectId === subject.id &&
-        q.moduleId === mod.id &&
-        (workflowState.qaCategory === "All Parts" || String(q.part || "").toLowerCase() === workflowState.qaCategory.toLowerCase())
+      (q) => q.subjectId === subject.id && q.moduleId === mod.id && isPartSelected(q.part, workflowState.qaCategory)
     );
     workflowState.loading = false;
     workflowState.batchProgress = null;
@@ -962,7 +1030,7 @@ window.StudySpace.ViewsPrep = (() => {
       workflowState.generatedDoc = buildModuleDocFromSavedQuestions(subject, mod, updatedFiltered);
     }
     if (failCount === 0 && successCount > 0) {
-      showToast(`Successfully generated ${successCount} answer(s) via Gemini!`);
+      showToast(`Successfully generated ${successCount} answer(s) via Gemini! Ready for direct PDF download.`);
     } else if (successCount > 0 && failCount > 0) {
       showToast(`Generated ${successCount}, ${failCount} failed. Click 'Retry Failed' to re-run only failed items.`, "warning");
     } else if (failCount > 0) {
@@ -985,6 +1053,11 @@ window.StudySpace.ViewsPrep = (() => {
       document.getElementById("qaDetailSel")?.addEventListener("change", (e) => {
         workflowState.qaDetail = e.target.value;
       });
+      document.getElementById("qaIncludeCodeSel")?.addEventListener("change", (e) => {
+        workflowState.includeCode = e.target.value;
+        const langSel = document.getElementById("qaCodingLangSel");
+        if (langSel) langSel.disabled = e.target.value === "No";
+      });
       document.getElementById("qaCodingLangSel")?.addEventListener("change", (e) => {
         workflowState.codingLanguage = e.target.value;
       });
@@ -994,10 +1067,7 @@ window.StudySpace.ViewsPrep = (() => {
 
       const getFilteredModQuestions = () =>
         (state.questions || []).filter(
-          (q) =>
-            q.subjectId === subject.id &&
-            q.moduleId === mod.id &&
-            (workflowState.qaCategory === "All Parts" || String(q.part || "").toLowerCase() === workflowState.qaCategory.toLowerCase())
+          (q) => q.subjectId === subject.id && q.moduleId === mod.id && isPartSelected(q.part, workflowState.qaCategory)
         );
 
       root.querySelectorAll(".qa-q-chk").forEach((chk) => {
@@ -1007,7 +1077,7 @@ window.StudySpace.ViewsPrep = (() => {
           const selBtn = document.getElementById("qaGenSelectedBtn");
           if (selBtn) {
             const cnt = getFilteredModQuestions().filter((q) => workflowState.selectedQIds.has(q.id)).length;
-            selBtn.textContent = `Generate Selected (${cnt})`;
+            selBtn.textContent = `Generate Checked (${cnt})`;
             selBtn.disabled = cnt === 0 || workflowState.loading;
           }
         });
@@ -1033,7 +1103,7 @@ window.StudySpace.ViewsPrep = (() => {
         runQaIndividualGeneration(root, ctx, subject, mod, failed, true);
       });
 
-      document.getElementById("qaPreviewModuleBtn")?.addEventListener("click", () => {
+      document.getElementById("qaPrepareDownloadBtn")?.addEventListener("click", () => {
         const allFiltered = getFilteredModQuestions();
         workflowState.generatedDoc = buildModuleDocFromSavedQuestions(subject, mod, allFiltered);
         renderPrepView(root, ctx, "qa");
@@ -1110,6 +1180,61 @@ window.StudySpace.ViewsPrep = (() => {
 
   function renderPreviewSection(docData, selectedSubject, esc) {
     const qc = verifyDocumentQuality(docData);
+    if (docData.activity === "qa") {
+      const partDocs = docData.partDocs || [];
+      return `
+        <section class="card">
+          <div class="card-header" style="margin-bottom: 14px;">
+            <div>
+              <h3 class="card-title">Step 4: Direct Print-Ready PDF Download (Black &amp; White A4)</h3>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button type="button" class="btn btn-primary" id="downloadGeneratedPdfBtn">
+                ${partDocs.length > 1 ? `Download All Selected Part PDFs (${partDocs.length})` : `Download ${esc(partDocs[0]?.outputFilename || "SemesterVerse PDF")}`}
+              </button>
+            </div>
+          </div>
+
+          <div class="sv-quality-bar" style="margin-bottom: 12px;">
+            <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+              <strong style="font-size: 0.88rem;">Verification Summary</strong>
+              <span class="badge ${qc.passed ? "badge-green" : "badge-medium"}">${qc.passed ? "Ready for Download" : "Partial / Review Required"}</span>
+            </div>
+            <div class="sv-quality-grid">
+              ${qc.checks
+                .map(
+                  (c) => `
+                <div class="sv-quality-item">
+                  <div style="font-weight: 700; color: ${c.ok ? "var(--green-accent)" : "var(--yellow-accent)"};">
+                    ${c.ok ? "✓" : "!"} ${esc(c.label)}
+                  </div>
+                  <div style="color: var(--text-secondary); margin-top: 2px;">${esc(c.detail)}</div>
+                </div>`
+                )
+                .join("")}
+            </div>
+          </div>
+
+          <div class="compact-list">
+            ${partDocs
+              .map(
+                (pDoc) => `
+              <div class="compact-item">
+                <div>
+                  <div style="font-weight: 700; font-size: 0.9rem;">${esc(pDoc.outputFilename)}</div>
+                  <div style="font-size: 0.78rem; color: var(--text-secondary);">
+                    ${esc(pDoc.partSection)} • ${pDoc.completedCount} / ${pDoc.totalQuestionsCount} answered • Pure White / Black Ink A4
+                  </div>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" data-download-part="${esc(pDoc.partSection)}">Download ${esc(pDoc.partSection)} PDF</button>
+              </div>`
+              )
+              .join("")}
+          </div>
+        </section>
+      `;
+    }
+
     return `
       <section class="card">
         <div class="card-header" style="margin-bottom: 14px;">
@@ -1118,11 +1243,6 @@ window.StudySpace.ViewsPrep = (() => {
           </div>
           <div style="display: flex; gap: 8px; flex-wrap: wrap;">
             <button type="button" class="btn btn-primary" id="downloadGeneratedPdfBtn">Download Complete Module PDF</button>
-            ${
-              docData.activity === "qa" && selectedSubject && (selectedSubject.modules || []).length > 1
-                ? `<button type="button" class="btn btn-secondary" id="downloadFullSubjectQaBtn">Download Complete Subject PDF</button>`
-                : ""
-            }
           </div>
         </div>
 

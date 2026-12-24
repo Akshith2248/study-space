@@ -840,7 +840,24 @@ window.StudySpace.AiService = (() => {
     return { needsReview: false, reviewReason: "" };
   }
 
+  function officialMarksForPart(partName) {
+    const p = String(partName || "Part B").trim().toUpperCase();
+    if (p.includes("PART C")) return "2M";
+    return "5M";
+  }
+
+  function isSemesterverseGeneratedPdf(text) {
+    const sample = String(text || "").slice(0, 1500);
+    return (
+      /SemesterVerse\s+Academic\s+Preparation\s+System/i.test(sample) ||
+      (/\bSEMESTERVERSE\b/.test(sample) && /QUESTION\s*&\s*ANSWERS/i.test(sample))
+    );
+  }
+
   function extractSingleSourceClient({ text, filename, docType }) {
+    if ((docType === "question_bank" || docType === "past_paper" || docType === "auto" || !docType) && isSemesterverseGeneratedPdf(text)) {
+      throw new Error(`"${filename || "Uploaded PDF"}" is a previously generated SemesterVerse Answer PDF. Upload the original college Question Bank PDF.`);
+    }
     const lines = String(text || "")
       .split(/\r?\n/)
       .map((l) => l.replace(/\s+/g, " ").trim())
@@ -925,16 +942,15 @@ window.StudySpace.AiService = (() => {
       if (!currentMod) currentMod = ensureModule("1", `${subjectName} Overview`);
       const fullRaw = qBuf.join(" ").replace(/\s+/g, " ").trim();
       const origNum = qNumBuf || String(questions.length + 1);
+      const officialMarks = officialMarksForPart(currentPart);
       const marksMatch =
         fullRaw.match(/[\(\[]\s*(\d{1,2})\s*(?:M|marks?)\s*[\)\]]/i) ||
         fullRaw.match(/\b(\d{1,2})\s*(?:marks?)\b/i);
-      const marks = marksMatch
-        ? `${marksMatch[1]}M`
-        : currentPart === "Part A"
-        ? "2M"
-        : currentPart === "Part C"
-        ? "10M"
-        : "5M";
+      const marks = marksMatch ? `${marksMatch[1]}M` : officialMarks;
+      const marksConflict = Boolean(marksMatch && marks !== officialMarks);
+      const marksConflictReason = marksConflict
+        ? `Source specifies ${marks}, while official scheme expects ${currentPart} = ${officialMarks}.`
+        : "";
 
       const fullQ = fullRaw.replace(/\s+(?:Understand|Remember|Apply|Analyze|Evaluate|Create)(?:\s+CO\d+)?$/i, "").trim();
       const capturedPage = qStartPage || currentPage;
@@ -949,7 +965,7 @@ window.StudySpace.AiService = (() => {
       if (currentMod.topics.length < 20 && !currentMod.topics.some((t) => t.name.toLowerCase() === tName.toLowerCase())) {
         currentMod.topics.push({
           name: tName,
-          importance: currentPart === "Part B" || currentPart === "Part C" ? "High" : "Medium",
+          importance: currentPart === "Part A" || currentPart === "Part B" ? "High" : "Medium",
           subtopics: [],
           syllabusContext: `${fullQ} (${filename} p.${capturedPage})`,
           sourceRef: `${filename} (p.${capturedPage})`
@@ -960,6 +976,9 @@ window.StudySpace.AiService = (() => {
         question: fullQ,
         part: currentPart,
         marks,
+        officialMarks,
+        marksConflict,
+        marksConflictReason,
         moduleNumber: currentMod.moduleNumber,
         moduleName: currentMod.name,
         topicName: tName,
@@ -1041,7 +1060,14 @@ window.StudySpace.AiService = (() => {
         const rmNum = rm ? parseInt((rm[1].match(/\d+/) || ["0"])[0], 10) : 0;
         const bufJoined = qBuf.join(" ").trim();
         const expectsSub = /(?:following|:|\bof|\bon|\bin|\bfor)\s*$/i.test(bufJoined);
-        const isMathOrSub = Boolean(rm && rm[2] && (rm[2].includes("=") || (rmNum <= currentQInt && currentQInt >= 2 && expectsSub)));
+        const startsWithVerb = Boolean(
+          rm &&
+            rm[2] &&
+            /^(?:Solve|Explain|Define|Write|Find|Calculate|Compute|Evaluate|Prove|Show|Trace|Sort|Compare|Differentiate|Distinguish|List|State|Give|Describe|Discuss)\b/i.test(
+              rm[2].trim()
+            )
+        );
+        const isMathOrSub = Boolean(collectingQ && !inRubric && expectsSub && rm && !startsWithVerb);
 
         if (rm && rmNum >= 1 && rmNum <= 60 && !isMathOrSub && (!collectingQ || inRubric || rmNum === currentQInt + 1 || (rm[2].trim() && /^[A-Z]/.test(rm[2].trim()) && !expectsSub))) {
           flushQ();
@@ -1095,22 +1121,51 @@ window.StudySpace.AiService = (() => {
     const enriched = questions.map((q, idx) => {
       const modKey = String(q.moduleNumber || "1");
       const origNum = q.originalNumber || `Q${idx + 1}`;
+      const part = q.part || "Part B";
+      const officialMarks = q.officialMarks || officialMarksForPart(part);
+      const marks = q.marks || officialMarks;
+      const marksConflict = Boolean(q.marksConflict || (marks && marks !== officialMarks));
+      const marksConflictReason =
+        q.marksConflictReason || (marksConflict ? `Source specifies ${marks}, while official scheme expects ${part} = ${officialMarks}.` : "");
+
       const fp = questionFingerprint(q.question);
       const dKey = `${modKey}:${fp}`;
-      let duplicateOf = q.duplicateOf || null;
+      let relatedTo = q.relatedTo || q.duplicateOf || null;
 
-      if (!duplicateOf && !q.needsReview && fp.split(/\s+/).length >= 2) {
+      if (!relatedTo && !q.needsReview && fp.split(/\s+/).length >= 2) {
         if (seenByModuleAndKey.has(dKey)) {
           const canonical = seenByModuleAndKey.get(dKey);
           canonical.frequency = (canonical.frequency || 1) + 1;
-          duplicateOf = canonical.originalNumber;
+          relatedTo = canonical.originalNumber;
         } else {
-          const item = { ...q, originalNumber: origNum, frequency: q.frequency || 1, duplicateOf: null };
+          const item = {
+            ...q,
+            originalNumber: origNum,
+            part,
+            marks,
+            officialMarks,
+            marksConflict,
+            marksConflictReason,
+            frequency: q.frequency || 1,
+            relatedTo: null,
+            duplicateOf: null
+          };
           seenByModuleAndKey.set(dKey, item);
           return item;
         }
       }
-      return { ...q, originalNumber: origNum, frequency: q.frequency || 1, duplicateOf };
+      return {
+        ...q,
+        originalNumber: origNum,
+        part,
+        marks,
+        officialMarks,
+        marksConflict,
+        marksConflictReason,
+        frequency: q.frequency || 1,
+        relatedTo,
+        duplicateOf: null
+      };
     });
 
     const marksDistribution = {};
@@ -1120,11 +1175,11 @@ window.StudySpace.AiService = (() => {
     }
 
     const similarPairs = enriched
-      .filter((q) => Boolean(q.duplicateOf))
+      .filter((q) => Boolean(q.relatedTo))
       .map((q) => ({
         originalNumber: q.originalNumber,
         question: q.question,
-        duplicateOf: q.duplicateOf,
+        relatedTo: q.relatedTo,
         moduleNumber: q.moduleNumber
       }));
 
@@ -1134,16 +1189,24 @@ window.StudySpace.AiService = (() => {
       count: enriched.filter((q) => String(q.moduleNumber) === String(m.moduleNumber)).length
     }));
 
+    const partCounts = {
+      "Part A": enriched.filter((q) => String(q.part || "").toUpperCase() === "PART A").length,
+      "Part B": enriched.filter((q) => String(q.part || "").toUpperCase() === "PART B").length,
+      "Part C": enriched.filter((q) => String(q.part || "").toUpperCase() === "PART C").length
+    };
+
     return {
       questions: enriched,
       analysisSummary: {
         totalModules: modules.length,
         totalQuestions: enriched.length,
+        partCounts,
         questionsPerModule,
         marksDistribution,
         similarQuestionsCount: similarPairs.length,
         similarPairs,
-        needsReviewCount: enriched.filter((q) => Boolean(q.needsReview)).length
+        needsReviewCount: enriched.filter((q) => Boolean(q.needsReview)).length,
+        marksConflictCount: enriched.filter((q) => Boolean(q.marksConflict)).length
       }
     };
   }
@@ -1229,8 +1292,10 @@ window.StudySpace.AiService = (() => {
     /the\s+primary\s+principle\s+explains/i,
     /the\s+working\s+process\s+operates\s+through/i,
     /connect\s+(?:your|an)\s+(?:google\s+)?(?:gemini\s+)?api\s+key/i,
-    /explains\s+the\s+(?:fundamental|core)\s+mechanism\s+behind/i,
+    /explains\s+the\s+(?:fundamental|core)\s+mechanism\s*(?:behind)?/i,
     /operates\s+through\s+(?:clear|generic)\s+step-by-step\s+academic\s+rules/i,
+    /primary\s+approach\s*\/\s*alternative\s+approach/i,
+    /refer\s+to\s+q\d+\s*[–-]/i,
     /\[\s*input\s*\]\s*->\s*\[\s*(?:process|working)\s*\]\s*->\s*\[\s*output\s*\]/i
   ];
 
@@ -1240,10 +1305,13 @@ window.StudySpace.AiService = (() => {
     if (/\b(?:write\s+(?:a|an)\s+(?:[a-z+]+\s+)?program|implement(?:ation)?\s+(?:in|using)|code\s+(?:for|to))\b/i.test(q)) {
       return { type: "Program", needsDiagram };
     }
+    if (/\b(?:recurrence\s+relation|master\s+theorem|substitution\s+method|recursion\s+tree)\b/i.test(q) || /T\(\s*n\s*\)\s*=/.test(q)) {
+      return { type: "Recurrence", needsDiagram };
+    }
     if (/\b(?:write\s+(?:an?\s+)?algorithm|algorithm\s+(?:for|to)|pseudocode)\b/i.test(q)) {
       return { type: "Algorithm", needsDiagram };
     }
-    if (/\b(?:solve|calculate|compute|evaluate|find\s+the\s+(?:value|time|complexity|recurrence|optimal)|trace|dry\s+run|sort\s+the\s+(?:following|numbers|array))\b/i.test(q) || /T\(\s*n\s*\)\s*=/.test(q)) {
+    if (/\b(?:solve|calculate|compute|evaluate|find\s+the\s+(?:value|time|complexity|optimal)|trace|dry\s+run|sort\s+the\s+(?:following|numbers|array))\b/i.test(q)) {
       return { type: "Numerical", needsDiagram };
     }
     if (/\b(?:differentiate|distinguish|compare|contrast|differences?\s+between|comparison)\b/i.test(q)) {
@@ -1390,11 +1458,11 @@ window.StudySpace.AiService = (() => {
         continue;
       }
 
-      // Standalone bold subheading line like "**Definition:** ..."
-      const boldLead = trimmed.match(/^\*\*([^*]{2,60}?)(?::)?\*\*\s*:?\s*(.*)$/);
+      // Standalone bold subheading line ONLY when ended with ":" or whole-line header (never split "**Term** verb..." mid-sentence!)
+      const boldLead = trimmed.match(/^\*\*([^*]{2,60}?)(?::\*\*|\*\*:)\s*(.*)$/) || (trimmed.match(/^\*\*([^*]{2,60}?)\*\*\s*$/) && trimmed.match(/^\*\*([^*]{2,60}?)\*\*\s*$/));
       if (boldLead && !/^\d+[.)]/.test(trimmed) && !/^[-*•]\s/.test(trimmed)) {
         pushBlock();
-        currentBlock = { heading: boldLead[1].trim(), text: boldLead[2].trim(), points: [] };
+        currentBlock = { heading: boldLead[1].trim(), text: (boldLead[2] || "").trim(), points: [] };
         i += 1;
         continue;
       }
@@ -1451,7 +1519,7 @@ window.StudySpace.AiService = (() => {
     };
   }
 
-  function validateQaAnswer(question, item, moduleQuestions = []) {
+  function validateQaAnswer(question, item, moduleQuestions = [], options = {}) {
     const issues = [];
     if (!item || !Array.isArray(item.answerBlocks) || item.answerBlocks.length === 0) {
       issues.push("Answer has no structured sections.");
@@ -1459,6 +1527,7 @@ window.StudySpace.AiService = (() => {
     }
 
     const qText = String(question?.question || item.question || "");
+    const includeCode = String(options.includeCode || question?.includeCode || "No").toLowerCase() === "yes";
     const flatText = item.answerBlocks
       .map((b) => [
         b.heading,
@@ -1471,18 +1540,9 @@ window.StudySpace.AiService = (() => {
       ].filter(Boolean).join(" "))
       .join(" ");
 
-    if (item.duplicateOf) {
-      const refNum = String(item.duplicateOf).toLowerCase();
-      const targetExists = moduleQuestions.some(
-        (mq) => String(mq.originalNumber || "").toLowerCase() === refNum && !mq.duplicateOf
-      );
-      if (!targetExists) {
-        issues.push(`Duplicate reference "${item.duplicateOf}" could not be verified in this module.`);
-      }
-      if (!/refer to/i.test(flatText)) {
-        issues.push("Duplicate answer is missing 'Refer to Q#' reference line.");
-      }
-      return { passed: issues.length === 0, issues };
+    if (/^refer\s+to\s+q\d+/i.test(flatText.trim())) {
+      issues.push("Answer must be independently complete rather than replacing the solution with 'Refer to Q1'.");
+      return { passed: false, issues };
     }
 
     for (const pat of PROHIBITED_FILLER_PATTERNS) {
@@ -1516,18 +1576,37 @@ window.StudySpace.AiService = (() => {
       }
     }
 
-    const marksNum = parseInt(question?.marks || item.marks, 10) || 5;
+    const partStr = String(question?.part || item.part || "Part B").toUpperCase();
+    const marksNum = parseInt(question?.marks || item.marks, 10) || (partStr.includes("PART C") ? 2 : 5);
     if (marksNum >= 10 && flatText.length < 520) {
       issues.push("10M answer is too brief for full university marks; expand key points, steps, or examples.");
     } else if (marksNum >= 5 && flatText.length < 320) {
       issues.push("5M answer is shorter than the ~3/4 page exam target.");
-    } else if (flatText.length < 60) {
-      issues.push("Answer is too short/empty.");
+    } else if (marksNum <= 2) {
+      if (flatText.length < 55) {
+        issues.push("2M Part C answer is too short/empty.");
+      }
+      if (flatText.length > 1350) {
+        issues.push("2M Part C answer is overly verbose; keep Part C short and direct (3–5 meaningful lines).");
+      }
     }
 
     const { type: qType } = detectQuestionType(qText);
     const hasCodeBlock = item.answerBlocks.some((b) => Boolean(b.code && b.code.trim().length > 12));
+    const hasDiagramBlock = item.answerBlocks.some((b) => Boolean(b.diagram && b.diagram.trim().length > 8));
     const allPoints = item.answerBlocks.flatMap((b) => b.points || []);
+
+    // Reject programming code when user set Include Programming Code = No, or on 2M Part C questions
+    if ((!includeCode || marksNum <= 2) && hasCodeBlock) {
+      issues.push(
+        marksNum <= 2
+          ? "2M Part C answers must be concise without programming code blocks."
+          : "Include Programming Code is set to 'No', so programming code must not be included."
+      );
+    }
+    if (marksNum <= 2 && hasDiagramBlock) {
+      issues.push("2M Part C answers should avoid unnecessary diagrams.");
+    }
 
     // Enforce point-wise structure: reject one-word stub bullets and unformatted continuous essay walls
     if (allPoints.length >= 2) {
@@ -1536,17 +1615,17 @@ window.StudySpace.AiService = (() => {
         issues.push("Points are too short/one-word stubs; explain each point in 1-3 clear sentences.");
       }
     }
-    if (marksNum >= 5 && qType !== "Program" && qType !== "Numerical") {
+    if (marksNum >= 5 && qType !== "Program" && qType !== "Numerical" && qType !== "Recurrence") {
       const hasLongWallWithoutPoints = item.answerBlocks.some((b) => !b.code && !b.table && (!b.points || b.points.length === 0) && (b.text || "").length > 550);
       if (hasLongWallWithoutPoints && allPoints.length === 0) {
-        issues.push("5M/10M answer uses a long continuous paragraph instead of numbered point-wise format.");
+        issues.push("5M answer uses a long continuous paragraph instead of numbered point-wise format.");
       }
     }
 
     if (qType === "Algorithm" && !item.answerBlocks.some((b) => /algorithm|step\s*1/i.test((b.heading || "") + " " + (b.points || []).join(" ") + " " + (b.text || "")))) {
       issues.push("Algorithm question is missing clear numbered algorithm steps.");
     }
-    if (qType === "Program") {
+    if (qType === "Program" && includeCode && marksNum >= 5) {
       if (!hasCodeBlock) {
         issues.push("Programming question is missing a working source code block.");
       }
@@ -1555,17 +1634,17 @@ window.StudySpace.AiService = (() => {
         issues.push("Programming question is missing sample input/output.");
       }
     }
-    if (qType === "Differentiate") {
+    if (qType === "Differentiate" && marksNum >= 5) {
       const hasValidTable = item.answerBlocks.some((b) => b.table && Array.isArray(b.table.headers) && b.table.headers.length >= 2 && Array.isArray(b.table.rows) && b.table.rows.length >= 2);
       if (!hasValidTable) {
         issues.push("Comparison/Differentiate question needs a structured comparison table.");
       }
     }
-    if (qType === "Numerical" && !/=/.test(flatText)) {
-      issues.push("Numerical problem answer is missing step-by-step calculations or equations.");
+    if ((qType === "Numerical" || qType === "Recurrence") && !/=/.test(flatText)) {
+      issues.push("Numerical/Recurrence answer is missing step-by-step calculations or equations.");
     }
-    if ((qType === "Definition" || qType === "Differentiate" || qType === "Advantages" || qType === "Explain") && hasCodeBlock && !/\b(?:code|program|syntax|pseudocode|example\s+query|sql)\b/i.test(qText)) {
-      issues.push("Pure theory question includes unrequested source code.");
+    if ((qType === "Definition" || qType === "Differentiate" || qType === "Advantages" || qType === "Explain" || qType === "Algorithm") && hasCodeBlock && !/\b(?:code|program|implement|syntax|sql)\b/i.test(qText)) {
+      issues.push("Theory/Algorithm-only question includes unrequested programming code.");
     }
 
     return { passed: issues.length === 0, issues };
@@ -1574,42 +1653,53 @@ window.StudySpace.AiService = (() => {
   /* ============================================================================
      MASTER PROMPT FOR QUESTION & ANSWERS (Structured Academic Markdown)
      ============================================================================ */
-  function buildMasterQaPrompt({ subjectName, moduleName, questions, syllabusTopics, codingLanguage = "C", validationFeedback = [] }) {
+  function buildMasterQaPrompt({ subjectName, moduleName, questions, syllabusTopics, codingLanguage = "C", includeCode = "No", validationFeedback = [] }) {
     const qObj = Array.isArray(questions) && questions.length ? questions[0] : {};
     const qText = String(qObj.question || "");
-    const marksStr = String(qObj.marks || "5M");
-    const marksNum = parseInt(marksStr, 10) || 5;
+    const partStr = String(qObj.part || "Part B");
+    const allowCode = String(includeCode || "No").toLowerCase() === "yes";
+    const marksStr = String(qObj.marks || officialMarksForPart(partStr));
+    const marksNum = parseInt(marksStr, 10) || (partStr.toUpperCase().includes("PART C") ? 2 : 5);
     const { type: qType, needsDiagram } = detectQuestionType(qText);
 
     const marksBlueprint =
       marksNum <= 2
-        ? `2-MARK FORMAT (Short & Direct):
-1. ### 1. Definition (1-2 crisp sentences defining the core term).
-2. ### 2. Key Characteristics / Points (2 numbered points, each 1-2 clear sentences).
-3. ### 3. Example or Formula (only if required).`
+        ? `PART C / 2-MARK FORMAT (Short & Direct, ~3–5 meaningful lines total):
+1. ### 1. Direct Definition / Answer (1–2 crisp sentences answering the exact question).
+2. ### 2. Key Points (1–2 concise numbered technical points).
+3. ### 3. Formula or Brief Example (include ONLY if required by the question).
+STRICT 2M RULES: Avoid long introductions, avoid forced conclusions, NO diagrams, NO programming code.`
         : marksNum >= 10
         ? `10-MARK FORMAT (Detailed Exam Sheet):
-1. ### 1. Introduction (brief technical context).
-2. ### 2. Definition (precise exam definition).
-3. ### 3. Main Explanation (numbered subheadings with numbered points and indented sub-points; 1-3 sentences per point).
-4. ### 4. Working Procedure / Algorithm (if required by the question).
-5. ### 5. Example / Numerical Illustration (if required).
-6. ### 6. Advantages / Disadvantages / Applications (numbered points ONLY if relevant).
-7. ### 7. Conclusion (crisp 2-line exam wrap-up).`
-        : `5-MARK FORMAT (~3/4 A4 Page):
-1. ### 1. Definition / Introduction (clear exam opening).
-2. ### 2. Main Concept & Important Points (approximately 6-8 numbered points when supported by the topic—never force points; explain each point in 1-3 meaningful sentences with **highlighted technical terms**).
-3. ### 3. Working / Steps / Example (wherever relevant).
-4. ### 4. Conclusion (ONLY when useful).`;
+Select only relevant components:
+1. ### 1. Introduction / Definition
+2. ### 2. Main Explanation (numbered points & indented sub-points; 1–3 sentences per point)
+3. ### 3. Working Procedure / Algorithm (if required)
+4. ### 4. Example / Numerical Illustration (if required)
+5. ### 5. Complexity / Advantages / Conclusion (only when appropriate).`
+        : `PART A / PART B — 5-MARK FORMAT (~3/4 A4 Page Developed Exam Answer):
+Select ONLY relevant sections (never force irrelevant headings):
+- Definition / Introduction
+- Main Explanation (numbered points with **bold technical terms**, 1–3 clear sentences per point)
+- Important Characteristics / Features (when relevant)
+- Working Principle / Procedure / Algorithm (when required)
+- Example / Solved Illustration (when relevant)
+- Time & Space Complexity (when applicable)
+- Conclusion (only when appropriate — no two-line stubs and no textbook bloat).`;
 
     const questionSpecificGuide = {
-      Definition: "Follow the marks-based format strictly: Definition -> Key Points -> Example (if helpful).",
-      Explain: "Use numbered headings (Introduction -> Main Concept -> Numbered Explained Points -> Working/Example -> Conclusion if useful). Avoid long continuous paragraphs.",
-      Differentiate: "Use `### 1. Introduction` -> `### 2. Comparison Table` (a Markdown table `| Basis | Concept A | Concept B |` with >= 5 real technical differences—never fake rows) -> short `### 3. Conclusion` only if needed.",
-      Advantages: "Use `### 1. Introduction` -> `### 2. Advantages` (and `### 3. Disadvantages` if asked) with separate numbered points, each explained in 1-3 meaningful sentences.",
-      Algorithm: "Follow strictly: `### 1. Problem Definition` -> `### 2. Algorithm Steps` (clear Input, Output, and numbered steps) -> `### 3. Explanation of Important Steps` (numbered points) -> `### 4. Time & Space Complexity` (if relevant).",
-      Numerical: "Follow strictly: `### 1. Given Data` -> `### 2. Required Result` -> `### 3. Formula` -> `### 4. Step-by-Step Calculations` (show every step clearly) -> `### 5. Final Answer`.",
-      Program: `Follow strictly: ### 1. Problem Understanding -> ### 2. Algorithm (numbered steps) -> ### 3. Complete Code (${codingLanguage} code in fenced block) -> ### 4. Sample Input -> ### 5. Sample Output -> ### 6. Short Explanation (numbered points + complexity).`
+      Definition: "Direct definition -> brief explanation -> important numbered points -> example if necessary.",
+      Explain: "Introduction -> main explanation in numbered points -> working principle -> relevant example.",
+      Differentiate: "Brief introduction -> Markdown comparison table (`| Criteria | Concept A | Concept B |` comparing the actual requested concepts) -> short conclusion if useful.",
+      Advantages: "Introduction -> separate numbered points explaining every important advantage/disadvantage.",
+      Algorithm: allowCode
+        ? "Problem statement -> numbered algorithm steps (Input, Output, Steps) -> step-by-step explanation -> time & space complexity. Do NOT add programming code unless explicitly asked to write a program."
+        : "Problem statement -> numbered algorithm/pseudocode steps -> step-by-step explanation -> example/trace -> time & space complexity. Do NOT include any programming language code.",
+      Numerical: "Given data -> required result -> exact formula -> step-by-step calculations -> final answer.",
+      Recurrence: "Original recurrence relation -> solving method (Master Theorem / Substitution / Recursion Tree) -> intermediate mathematical steps -> final result & asymptotic complexity (Θ, O, Ω).",
+      Program: allowCode
+        ? `Explanation -> numbered Algorithm steps -> complete syntactically valid ${codingLanguage} code inside a fenced code block (preserve indentation, braces, operators, comments) -> Sample Input & Sample Output -> short explanation.`
+        : "Include Programming Code is set to NO: provide clear problem explanation, numbered Algorithm / Pseudocode steps, and worked dry-run trace without C/Java/Python source code."
     };
 
     const retryClause =
@@ -1617,31 +1707,35 @@ window.StudySpace.AiService = (() => {
         ? `\nCRITICAL FIX REQUIRED ON THIS RETRY:\n- Fix these specific gaps from the previous draft: ${validationFeedback.join("; ")}\n`
         : "";
 
-    return `You are SemesterVerse AI, a senior B.Tech university professor preparing an ideal exam answer sheet.
+    return `You are SemesterVerse AI, a senior B.Tech university professor preparing an official university exam answer key.
 Answer strictly ONE question accurately in clean, numbered, point-wise **Markdown** (NOT JSON).
 
 CONTEXT:
 - Subject: ${subjectName}
 - Module: ${moduleName}
+- Section / Marks: ${partStr} — ${marksStr}
+- Include Programming Code: ${allowCode ? `Yes (language: ${codingLanguage}, ONLY if explicitly requested by the question)` : "No (strictly forbid C/Java/Python code)"}
 - Module Syllabus Context: ${(syllabusTopics || []).slice(0, 12).map((t) => t.name || t).join(", ") || "N/A"}
-- Question (${qObj.originalNumber || "Q1"}, ${qObj.part || "Part B"}, ${marksStr}): ${qText}
-- Answer Style: ${qObj.answerStyle || "Detailed explanation"}
-- Detected Question Type: ${qType}
+- Exact Original Question (${qObj.originalNumber || "Q1"}): ${qText}
+- Question Type: ${qType}
 
-MANDATORY POINT-WISE & MARKS RULES:
+MARKS STRUCTURE & LENGTH RULE:
 ${marksBlueprint}
 
-QUESTION-SPECIFIC STRUCTURE (${qType}):
+QUESTION-TYPE STRUCTURE (${qType}):
 - ${questionSpecificGuide[qType] || questionSpecificGuide.Explain}
-- Highlight important technical terms using **bold** inside numbered points (e.g. \`1. **Time Complexity**: Explains...\`).
-- Write EVERY point in 1-3 meaningful technical sentences—NEVER output one-word bullets or continuous paragraph walls.
-- ${needsDiagram ? "Include a concept-specific ASCII `diagram` block illustrating the actual architecture/flow." : "Do NOT add diagrams unless technically essential for this exact question."}
+- Highlight important technical terms with **bold** inside numbered points.
+- Never omit content or say "Refer to Q1" — provide a complete, independently understandable answer.
+- ${needsDiagram && marksNum > 2 ? "Include a concept-specific ASCII `diagram` fenced block showing the actual structure/flow." : "Include a diagram ONLY if technically essential — never output generic Input -> Output boxes."}
 
-STRICTLY PROHIBITED (NEVER OUTPUT):
-- Generic filler statements, repeated ideas across points, fake comparison tables/algorithms, or unrequested code.
-- Any mention of API keys, placeholders, or JSON wrappers.
+MATHEMATICAL & PROGRAMMING SYMBOLS RULE:
+- Preserve exact Unicode math symbols where applicable: ≤, ≥, ≠, ≈, ∑, ∏, √, ∞, ∈, ∉, ∪, ∩, α, β, θ, λ, μ, Ω, Θ, ∀, ∃, ⇒, ⇔, O(n), Ω(n), Θ(n), T(n), T(n/2), log₂ n, x², x³, 2ⁿ.
+- When code is allowed and required, preserve exact indentation and operators: { } [ ] ( ) < > <= >= == != ++ -- && || ! % -> => ; : // /* */.
+
+STRICTLY PROHIBITED:
+- Generic filler sentences, repetitive conclusions, one-word bullet stubs, fake algorithms/tables, unrequested code, or mentions of API keys/JSON.
 ${retryClause}
-Write the complete university exam answer starting directly with \`### 1.\`:`;
+Write the complete exam-ready Markdown answer starting directly with \`### 1.\`:`;
   }
 
   async function generateSingleQaQuestionWithByok({
@@ -1651,6 +1745,7 @@ Write the complete university exam answer starting directly with \`### 1.\`:`;
     question,
     detailLevel,
     codingLanguage = "C",
+    includeCode = "No",
     moduleQuestions = [],
     onStreamChunk = null,
     onRetry = null,
@@ -1665,28 +1760,9 @@ Write the complete university exam answer starting directly with \`### 1.\`:`;
     }
 
     const origNum = String(question.originalNumber || "Q1");
-
-    // Duplicate reference resolution within same module (no redundant API spend)
-    if (question.duplicateOf) {
-      const canonical = moduleQuestions.find(
-        (mq) => String(mq.originalNumber || "").toLowerCase() === String(question.duplicateOf).toLowerCase()
-      );
-      if (!canonical || !canonical.answerResult) {
-        throw new Error(`Canonical question ${question.duplicateOf} must be generated first.`);
-      }
-      const refItem = {
-        number: origNum,
-        originalNumber: origNum,
-        question: question.question,
-        part: question.part || "Part A",
-        marks: question.marks || "5M",
-        duplicateOf: question.duplicateOf,
-        sourceRef: question.pageNumber ? `${question.sourceRef || "QB"} (p.${question.pageNumber})` : (question.sourceRef || "QB"),
-        answerBlocks: [{ heading: "Reference", text: `Refer to ${question.duplicateOf} – Same answer.` }]
-      };
-      refItem.validation = validateQaAnswer(question, refItem, moduleQuestions);
-      return { item: refItem, generatedBy: "duplicate-ref" };
-    }
+    const partStr = question.part || "Part B";
+    const marksStr = question.marks || officialMarksForPart(partStr);
+    const allowCode = String(includeCode || "No").toLowerCase() === "yes" ? "Yes" : "No";
 
     const KV = window.StudySpace.KeyVault;
     const byokKey = KV ? await KV.getDecryptedGeminiKey(uid) : "";
@@ -1708,14 +1784,15 @@ Write the complete university exam answer starting directly with \`### 1.\`:`;
         {
           originalNumber: origNum,
           question: question.question,
-          part: question.part || "Part B",
-          marks: question.marks || "5M",
+          part: partStr,
+          marks: marksStr,
           hasDiagram: Boolean(question.hasDiagram),
           answerStyle: detailLevel || "Detailed explanation"
         }
       ],
       syllabusTopics: module.topics || [],
       codingLanguage,
+      includeCode: allowCode,
       validationFeedback
     });
 
@@ -1734,8 +1811,8 @@ Write the complete university exam answer starting directly with \`### 1.\`:`;
     const firstItem = parseMarkdownQaAnswer(raw, {
       originalNumber: origNum,
       question: question.question,
-      part: question.part || "Part B",
-      marks: question.marks || "5M"
+      part: partStr,
+      marks: marksStr
     });
     if (!firstItem || !Array.isArray(firstItem.answerBlocks) || firstItem.answerBlocks.length === 0) {
       throw createCategorizedError({
@@ -1748,13 +1825,14 @@ Write the complete university exam answer starting directly with \`### 1.\`:`;
     firstItem.number = origNum;
     firstItem.originalNumber = origNum;
     firstItem.question = question.question;
-    firstItem.part = question.part || firstItem.part || "Part B";
-    firstItem.marks = question.marks || firstItem.marks || "5M";
+    firstItem.part = partStr;
+    firstItem.marks = marksStr;
+    firstItem.relatedTo = question.relatedTo || null;
     firstItem.duplicateOf = null;
     firstItem.sourceRef = question.pageNumber
       ? `${question.sourceRef || "QB"} (p.${question.pageNumber})`
       : (question.sourceRef || "QB");
-    firstItem.validation = validateQaAnswer(question, firstItem, moduleQuestions);
+    firstItem.validation = validateQaAnswer(question, firstItem, moduleQuestions, { includeCode: allowCode });
 
     return { item: firstItem, generatedBy: `byok:${cfg.model}` };
   }
@@ -1773,7 +1851,7 @@ Write the complete university exam answer starting directly with \`### 1.\`:`;
       try {
         const imgs = sources.flatMap((s) => s.pageImages || []).slice(0, 8);
         const combinedTxt = sources.map((s) => `=== ${s.filename} ===\n${(s.text || "").slice(0, 12000)}`).join("\n\n");
-        const prompt = `Extract complete Question Bank & syllabus structure from these pages. Preserve EVERY complete original question verbatim (including continuation lines, math symbols, recurrence relations, and numbers), originalNumber (e.g. Q1), part (Part A/B/C), marks (2M/5M/10M), moduleNumber, sourceRef, and pageNumber. Do NOT invent missing parts—set "needsReview": true if any question text is cut off or depends on an unreadable figure. Return ONLY valid JSON with subjectName, subjectCode, modules, questions.\n\n${combinedTxt.slice(0, 26000)}`;
+        const prompt = `Extract complete Question Bank & syllabus structure from these pages. Official Marking Scheme: Part A = 5M, Part B = 5M, Part C = 2M. Preserve EVERY complete original question verbatim (including subquestions, continuation lines, math symbols ≤ ≥ ≠ ≈ ∑ ∏ √ ∞ ∈ ∉ ∪ ∩ α β θ λ μ Ω Θ ∀ ∃ ⇒ ⇔, recurrence relations, and numbers), originalNumber (e.g. Q1), part (Part A/B/C), marks (5M/2M), marksConflict if source marks conflict, moduleNumber, sourceRef, and pageNumber. Do NOT invent missing parts—set "needsReview": true if any question text is cut off or depends on an unreadable figure. Return ONLY valid JSON with subjectName, subjectCode, modules, questions.\n\n${combinedTxt.slice(0, 26000)}`;
         const raw = await invokeGeminiDirect({ apiKey: byokKey, model: cfg.model, promptText: prompt, imagesB64: imgs, expectJson: true, timeoutMs: cfg.timeoutMs, stream: false });
         const parsed = parseJsonFromLlm(raw);
         if (parsed && Array.isArray(parsed.modules)) {
@@ -1973,6 +2051,7 @@ Write the complete university exam answer starting directly with \`### 1.\`:`;
     verifyGeminiModel,
     testGeminiConnection,
     invokeGeminiDirect,
+    officialMarksForPart,
     assessQuestionCompleteness,
     detectQuestionType,
     parseMarkdownQaAnswer,

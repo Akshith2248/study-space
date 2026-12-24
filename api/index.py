@@ -367,6 +367,21 @@ def assess_question_completeness(q_text, page_has_diagram=False):
     return False, ""
 
 
+def official_marks_for_part(part_name):
+    p = str(part_name or "Part B").strip().upper()
+    if "PART C" in p:
+        return "2M"
+    return "5M"
+
+
+def is_semesterverse_generated_pdf(text):
+    sample = (text or "")[:1500]
+    return bool(
+        re.search(r"SemesterVerse\s+Academic\s+Preparation\s+System", sample, re.I)
+        or (re.search(r"\bSEMESTERVERSE\b", sample) and re.search(r"QUESTION\s*&\s*ANSWERS", sample, re.I))
+    )
+
+
 def extract_academic_structure_fallback(sources):
     """
     Multi-document deterministic analyzer that merges Syllabus, Question Bank,
@@ -419,6 +434,11 @@ def extract_academic_structure_fallback(sources):
         text = src.get("text") or ""
         filename = src.get("filename") or "Material"
         doc_type = src.get("docType") or "auto"
+
+        if doc_type in ("question_bank", "exam_paper", "auto") and is_semesterverse_generated_pdf(text):
+            raise ValueError(
+                f"'{filename}' is a previously generated SemesterVerse Answer PDF. Upload the original college Question Bank PDF instead."
+            )
 
         sig = f"{len(text)}:{text[:120]}"
         if sig in seen_hashes and len(text) > 50:
@@ -474,33 +494,38 @@ def extract_academic_structure_fallback(sources):
             if len(full_q) < 8:
                 return
 
+            official_marks = official_marks_for_part(current_part)
             marks_m = re.search(r"[\(\[]\s*(\d{1,2})\s*(?:M|marks?)\s*[\)\]]|\b(\d{1,2})\s+marks?\b", full_q, re.I)
             parsed_m = (marks_m.group(1) or marks_m.group(2)) if marks_m else None
+            marks_conflict = False
+            marks_conflict_reason = ""
             if parsed_m:
                 marks = f"{parsed_m}M"
-            elif current_part == "Part A":
-                marks = "2M"
-            elif current_part == "Part C":
-                marks = "10M"
+                if marks != official_marks:
+                    marks_conflict = True
+                    marks_conflict_reason = f"Source specifies {marks}, while official scheme expects {current_part} = {official_marks}."
             else:
-                marks = "5M"
+                marks = official_marks
 
             needs_review, review_reason = assess_question_completeness(full_q, page_has_diagram)
             clean_topic = clean_question_topic_phrase(full_q)[:110]
             mod_ref = current_mod or get_or_create_mod(1, "General")
             dkey = f"{mod_ref['moduleNumber']}:{question_dedupe_key(full_q)}"
 
-            dup_of = None
+            related_to = None
             if not needs_review and dkey in seen_q_keys and len(dkey.split(":", 1)[1].split()) >= 2:
                 canonical = seen_q_keys[dkey]
                 canonical["frequency"] = canonical.get("frequency", 1) + 1
-                dup_of = canonical.get("originalNumber")
+                related_to = canonical.get("originalNumber")
 
             q_obj = {
                 "originalNumber": f"Q{orig_num}" if not str(orig_num).upper().startswith("Q") else str(orig_num),
                 "question": full_q,
                 "part": current_part,
                 "marks": marks,
+                "officialMarks": official_marks,
+                "marksConflict": marks_conflict,
+                "marksConflictReason": marks_conflict_reason,
                 "moduleNumber": mod_ref["moduleNumber"],
                 "moduleName": mod_ref["name"],
                 "topicName": clean_topic,
@@ -510,7 +535,8 @@ def extract_academic_structure_fallback(sources):
                 "needsReview": needs_review,
                 "reviewReason": review_reason,
                 "frequency": 1,
-                "duplicateOf": dup_of,
+                "relatedTo": related_to,
+                "duplicateOf": None,
             }
             if dkey not in seen_q_keys and not needs_review:
                 seen_q_keys[dkey] = q_obj
@@ -601,7 +627,8 @@ def extract_academic_structure_fallback(sources):
                 rm_num = int(re.match(r"(\d+)", rm.group(1)).group(1)) if rm else 0
                 buf_joined = " ".join(q_buf).strip()
                 expects_subitem = bool(re.search(r"(?:following|:|\bof|\bon|\bin|\bfor)\s*$", buf_joined, re.I))
-                is_math_or_sub = bool(rm and rm.group(2) and ("=" in rm.group(2) or (rm_num <= current_q_int and current_q_int >= 2 and expects_subitem)))
+                starts_with_verb = bool(rm and rm.group(2) and re.match(r"^(?:Solve|Explain|Define|Write|Find|Calculate|Compute|Evaluate|Prove|Show|Trace|Sort|Compare|Differentiate|Distinguish|List|State|Give|Describe|Discuss)\b", rm.group(2).strip(), re.I))
+                is_math_or_sub = bool(collecting_q and not in_rubric and expects_subitem and rm and not starts_with_verb)
 
                 if rm and 1 <= rm_num <= 60 and not is_math_or_sub and (not collecting_q or in_rubric or rm_num == current_q_int + 1 or (rm.group(2) and rm.group(2).strip() and rm.group(2).strip()[0].isupper() and not expects_subitem)):
                     flush_qb_q()
@@ -663,13 +690,20 @@ def extract_academic_structure_fallback(sources):
         {
             "originalNumber": q.get("originalNumber"),
             "question": q.get("question"),
+            "relatedTo": q.get("relatedTo") or q.get("duplicateOf"),
             "duplicateOf": q.get("duplicateOf"),
             "moduleNumber": q.get("moduleNumber"),
         }
-        for q in all_questions if q.get("duplicateOf")
+        for q in all_questions if (q.get("relatedTo") or q.get("duplicateOf"))
     ]
 
     needs_review_count = sum(1 for q in all_questions if q.get("needsReview"))
+    marks_conflict_count = sum(1 for q in all_questions if q.get("marksConflict"))
+    part_counts = {
+        "Part A": sum(1 for q in all_questions if str(q.get("part") or "").upper() == "PART A"),
+        "Part B": sum(1 for q in all_questions if str(q.get("part") or "").upper() == "PART B"),
+        "Part C": sum(1 for q in all_questions if str(q.get("part") or "").upper() == "PART C"),
+    }
     return {
         "subjectName": combined_subject or "Uploaded Academic Subject",
         "subjectCode": combined_code,
@@ -682,6 +716,7 @@ def extract_academic_structure_fallback(sources):
         "analysisSummary": {
             "totalModules": len(ordered_mods),
             "totalQuestions": len(all_questions),
+            "partCounts": part_counts,
             "questionsPerModule": [
                 {"moduleNumber": m["moduleNumber"], "moduleName": m["name"], "count": m["questionCount"]}
                 for m in ordered_mods
@@ -690,6 +725,7 @@ def extract_academic_structure_fallback(sources):
             "similarQuestionsCount": len(similar_pairs),
             "similarPairs": similar_pairs,
             "needsReviewCount": needs_review_count,
+            "marksConflictCount": marks_conflict_count,
         },
         "extractionSource": "built-in-analyzer",
         "notice": (
@@ -874,10 +910,14 @@ def handle_extract_material(payload):
 
     prompt = f"""You are SemesterVerse AI. Analyse the uploaded academic resources below strictly and accurately.
 Source Priority: 1) Official Syllabus (module boundaries & topics), 2) Question Bank (original wording, Part A/B/C, marks), 3) Study Material / Past Papers.
+Official Marking Scheme:
+- Part A = 5M (5 Marks)
+- Part B = 5M (5 Marks)
+- Part C = 2M (2 Marks)
 Rules:
 - Do NOT invent missing module names or questions.
-- Preserve original question wording, Part A/B/C classification, original marks, and page references if shown.
-- Deduplicate repeated questions and count frequency.
+- Preserve complete original question wording, subquestions, math symbols (≤ ≥ ≠ ≈ ∑ ∏ √ ∞ ∈ ∉ ∪ ∩ α β θ λ μ Ω Θ ∀ ∃ ⇒ ⇔), Part A/B/C classification, explicit source marks (flagging marksConflict=true if conflicting with official Part A/B=5M, Part C=2M), and page references.
+- Identify related questions via "relatedTo" without omitting any question.
 - Keep up to 20 main topics per module, putting finer points in subtopics.
 
 Return ONLY valid JSON:
@@ -910,14 +950,15 @@ Return ONLY valid JSON:
       "originalNumber": "Q1",
       "question": "Original question wording",
       "part": "Part A" | "Part B" | "Part C",
-      "marks": "2M" | "5M" | "10M",
+      "marks": "5M" | "2M",
+      "marksConflict": false,
       "moduleNumber": 1,
       "moduleName": "Module 1: Title",
       "topicName": "Topic Name",
       "sourceRef": "filename",
       "pageNumber": 1,
       "frequency": 1,
-      "duplicateOf": null
+      "relatedTo": null
     }}
   ],
   "notice": "Summary of what was extracted"
@@ -927,6 +968,9 @@ Sources:
 {combined_text[:32000]}
 """
     try:
+        for src in sources:
+            if src.get("docType", "auto") in ("question_bank", "exam_paper", "auto") and is_semesterverse_generated_pdf(src.get("text") or ""):
+                return 400, {"error": f"'{src.get('filename', 'Document')}' is a generated SemesterVerse Answer PDF. Upload the original Question Bank PDF."}
         raw_llm = call_gemini(prompt, all_images if all_images else None)
         provider = "gemini"
         if raw_llm is None:
