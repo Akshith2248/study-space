@@ -1369,7 +1369,7 @@ window.StudySpace.AiService = (() => {
 
   function detectQuestionType(qText) {
     const q = String(qText || "").trim();
-    const needsDiagram = /\b(?:diagram|flowchart|draw|sketch|architecture|tree|graph|block\s+diagram|illustrate)\b/i.test(q);
+    const needsDiagram = /\b(?:diagram|flowchart|draw|sketch|architecture|block\s+diagram|illustrate\s+(?:with|using)\s+a?\s*diagram)\b/i.test(q);
     if (/\b(?:write\s+(?:a|an)\s+(?:[a-z+]+\s+)?program|implement(?:ation)?\s+(?:in|using)|code\s+(?:for|to))\b/i.test(q)) {
       return { type: "Program", needsDiagram };
     }
@@ -1379,14 +1379,20 @@ window.StudySpace.AiService = (() => {
     if (/\b(?:write\s+(?:an?\s+)?algorithm|algorithm\s+(?:for|to)|pseudocode)\b/i.test(q)) {
       return { type: "Algorithm", needsDiagram };
     }
-    if (/\b(?:solve|calculate|compute|evaluate|find\s+the\s+(?:value|time|complexity|optimal)|trace|dry\s+run|sort\s+the\s+(?:following|numbers|array))\b/i.test(q)) {
+    if (/\b(?:solve|calculate|compute|evaluate|find\s+the\s+(?:value|time|complexity|optimal)|trace|dry\s+run|sort\s+the\s+(?:following|numbers|array)|numerical)\b/i.test(q)) {
       return { type: "Numerical", needsDiagram };
     }
     if (/\b(?:differentiate|distinguish|compare|contrast|differences?\s+between|comparison)\b/i.test(q)) {
       return { type: "Differentiate", needsDiagram };
     }
-    if (/\b(?:advantages|disadvantages|merits|demerits|pros\s+and\s+cons|limitations|benefits)\b/i.test(q)) {
+    if (/\b(?:advantages|disadvantages|merits|demerits|pros\s+and\s+cons|limitations|drawbacks|benefits)\b/i.test(q)) {
       return { type: "Advantages", needsDiagram };
+    }
+    if (/\b(?:characteristics|features|properties|attributes)\b/i.test(q)) {
+      return { type: "Characteristics", needsDiagram };
+    }
+    if (/\b(?:diagram|flowchart|architecture|block\s+diagram|draw|sketch)\b/i.test(q) && !/^(?:what\s+is|define)\b/i.test(q)) {
+      return { type: "Diagram", needsDiagram: true };
     }
     if (/\b(?:give\s+(?:an?\s+)?examples?|with\s+(?:an?\s+)?example|illustrate\s+with)\b/i.test(q) && !/^(?:explain|discuss|describe|list|state)\b/i.test(q)) {
       return { type: "Example", needsDiagram };
@@ -1538,11 +1544,19 @@ window.StudySpace.AiService = (() => {
         continue;
       }
 
-      // Bullet or numbered list items (preserve **term** highlight cleanly for preview while normalizing sub-points)
+      // Bullet or numbered list items (preserve **Heading:** explanation immediately together on each point)
       const subListMatch = line.match(/^(?:\s{2,}|\t)(?:[-*•]|[a-z][.)]|\d+[.)])\s+(.+)$/i);
       if (subListMatch && currentBlock && Array.isArray(currentBlock.points) && currentBlock.points.length) {
         const subTxt = subListMatch[1].trim();
-        currentBlock.points[currentBlock.points.length - 1] += `\n   - ${subTxt}`;
+        const prevIdx = currentBlock.points.length - 1;
+        const prevPt = currentBlock.points[prevIdx].trim();
+        // If previous point was a bare bold/short heading without explanation, inline the explanation directly after it
+        if (/^(?:\*\*)?[^*]{2,70}(?:\*\*)?:?$/.test(prevPt) && !/[.!?]$/.test(prevPt) && prevPt.split(/\s+/).length <= 8) {
+          const cleanHead = prevPt.replace(/:$/, "");
+          currentBlock.points[prevIdx] = `${cleanHead}: ${subTxt}`;
+        } else {
+          currentBlock.points[prevIdx] += `\n   - ${subTxt}`;
+        }
         i += 1;
         continue;
       }
@@ -1559,6 +1573,18 @@ window.StudySpace.AiService = (() => {
         continue;
       }
 
+      // CRITICAL: If prose follows a numbered/bulleted point immediately, attach it to THAT point instead of separating paragraphs & headings!
+      if (currentBlock && Array.isArray(currentBlock.points) && currentBlock.points.length > 0 && !currentBlock.code && !currentBlock.diagram && !currentBlock.table) {
+        const lastIdx = currentBlock.points.length - 1;
+        const prevPt = currentBlock.points[lastIdx].trim();
+        const isBareHead = prevPt.split(/\s+/).length <= 9 && !/[.!?]$/.test(prevPt);
+        currentBlock.points[lastIdx] = isBareHead
+          ? `${prevPt.replace(/:$/, "")}: ${trimmed}`
+          : `${prevPt} ${trimmed}`;
+        i += 1;
+        continue;
+      }
+
       const b = ensureBlock("Explanation");
       b.text = b.text ? `${b.text}\n${trimmed}` : trimmed;
       i += 1;
@@ -1566,7 +1592,29 @@ window.StudySpace.AiService = (() => {
 
     pushBlock();
 
-    const cleanedBlocks = blocks.map((b) => {
+    // Merge consecutive orphaned Heading-block + Text-block if Gemini emitted "**Heading:**" followed by paragraph without list markers
+    const mergedBlocks = [];
+    for (let bi = 0; bi < blocks.length; bi++) {
+      const cur = blocks[bi];
+      const next = blocks[bi + 1];
+      if (
+        cur &&
+        !cur.text &&
+        (!cur.points || !cur.points.length) &&
+        !cur.table &&
+        !cur.code &&
+        !cur.diagram &&
+        next &&
+        (next.text || (next.points && next.points.length))
+      ) {
+        mergedBlocks.push({ ...next, heading: cur.heading });
+        bi += 1;
+      } else {
+        mergedBlocks.push(cur);
+      }
+    }
+
+    const cleanedBlocks = mergedBlocks.map((b) => {
       const out = { heading: b.heading };
       if (b.text) out.text = b.text;
       if (b.points && b.points.length) out.points = b.points;
@@ -1685,11 +1733,11 @@ window.StudySpace.AiService = (() => {
       issues.push("2M Part C answers should avoid unnecessary diagrams.");
     }
 
-    // Enforce point-wise structure: reject one-word stub bullets and unformatted continuous essay walls
+    // Enforce point-wise organization: every numbered point must pair heading + explanation (no orphaned stub headings)
     if (allPoints.length >= 2) {
-      const stubCount = allPoints.filter((pt) => pt.replace(/\*\*/g, "").trim().split(/\s+/).length <= 2).length;
+      const stubCount = allPoints.filter((pt) => pt.replace(/\*\*/g, "").trim().split(/\s+/).length <= 3).length;
       if (stubCount > Math.ceil(allPoints.length / 2)) {
-        issues.push("Points are too short/one-word stubs; explain each point in 1-3 clear sentences.");
+        issues.push("Points list headings without explanations; follow every heading immediately with a 1–3 line explanation.");
       }
     }
     if (marksNum >= 5 && qType !== "Program" && qType !== "Numerical" && qType !== "Recurrence") {
@@ -1724,7 +1772,7 @@ window.StudySpace.AiService = (() => {
     if ((qType === "Numerical" || qType === "Recurrence") && !/=/.test(flatText)) {
       issues.push("Numerical/Recurrence answer is missing step-by-step calculations or equations.");
     }
-    if ((qType === "Definition" || qType === "Differentiate" || qType === "Advantages" || qType === "Explain" || qType === "Algorithm") && hasCodeBlock && !/\b(?:code|program|implement|syntax|sql)\b/i.test(qText)) {
+    if ((qType === "Definition" || qType === "Differentiate" || qType === "Advantages" || qType === "Characteristics" || qType === "Explain" || qType === "Diagram" || qType === "Algorithm") && hasCodeBlock && !/\b(?:code|program|implement|syntax|sql)\b/i.test(qText)) {
       issues.push("Theory/Algorithm-only question includes unrequested programming code.");
     }
 
@@ -1744,64 +1792,64 @@ window.StudySpace.AiService = (() => {
     const { type: qType, needsDiagram } = detectQuestionType(qText);
 
     const partCGuidanceByType = {
-      Definition: "Give the exact formal definition followed by a crisp 1–2 sentence explanation (no lengthy intro).",
-      Example: "Give a short definition or direct explanation followed by 1 brief, concrete example.",
-      Differentiate: "Provide a small, relevant Markdown comparison table (`| Criteria | Concept A | Concept B |`) with 3–4 concise rows — no lengthy paragraph.",
+      Definition: "Give a clear formal definition followed by a brief 1–2 line explanation (plus a short example only if required).",
+      Example: "Give a concise definition or direct explanation followed by 1 brief, concrete example.",
+      Differentiate: "Provide a small, relevant Markdown comparison table (`| Criteria | Concept A | Concept B |`) with 3–4 concise rows — no unnecessary paragraphs.",
       Algorithm: "Provide the concise numbered algorithm steps (Input, Output, Steps) only — keep it direct for 2 marks.",
       Numerical: "State the required formula and show essential calculation steps leading to the final answer.",
-      Recurrence: "State the recurrence formula, apply the solving formula/theorem concisely, and state the final bound.",
-      Explain: "Conceptual 2M question: give the direct answer first, followed by 1–2 important numbered technical points."
+      Recurrence: "State the recurrence relation, apply the solving formula concisely, and write the final asymptotic bound.",
+      Characteristics: "List 2–3 key points inline (`1. **Characteristic:** 1–2 sentence explanation`).",
+      Advantages: "List 2–3 direct points inline (`1. **Point:** 1–2 sentence explanation`) covering only what was asked.",
+      Diagram: "Give the direct answer with key components cleanly listed (avoid large ASCII boxes for 2M).",
+      Explain: "Conceptual 2M question: give the direct answer first, followed by 1–2 important numbered points (`1. **Heading:** explanation`)."
     };
 
     const marksBlueprint =
       marksNum <= 2
         ? `PART C / 2-MARK FORMAT (Short & Direct, ~3–5 meaningful lines total — NEVER pad to fill space):
 1. Target Type (${qType}): ${partCGuidanceByType[qType] || partCGuidanceByType.Explain}
-2. Format cleanly in numbered headings/points (or small Markdown table for Difference questions).
-STRICT 2M PROHIBITIONS: Do NOT include long introductions, Advantages, Disadvantages, Characteristics, lengthy examples, diagrams, or conclusions, and NO programming code.`
+2. Every heading must be immediately followed by its explanation inline (1. **Heading:** explanation).
+STRICT 2M PROHIBITIONS: Do NOT include long introductions, unrequested Advantages/Disadvantages/Characteristics, lengthy examples, diagrams, or conclusions, and NO programming code.`
         : marksNum >= 10
-        ? `10-MARK FORMAT (Detailed Exam Sheet):
-Select only relevant components:
-1. ### 1. Introduction / Definition
-2. ### 2. Main Explanation (numbered points & indented sub-points; 1–3 sentences per point)
-3. ### 3. Working Procedure / Algorithm (if required)
-4. ### 4. Example / Numerical Illustration (if required)
-5. ### 5. Complexity / Advantages / Conclusion (only when appropriate).`
-        : `PART A / PART B — 5-MARK FORMAT (~3/4 A4 Page Developed Exam Answer):
-Select ONLY relevant sections (never force irrelevant headings):
-- Definition / Introduction
-- Main Explanation (numbered points with **bold technical terms**, 1–3 clear sentences per point)
-- Important Characteristics / Features (when relevant)
-- Working Principle / Procedure / Algorithm (when required)
-- Example / Solved Illustration (when relevant)
-- Time & Space Complexity (when applicable)
-- Conclusion (only when appropriate — no two-line stubs and no textbook bloat).`;
+        ? `10-MARK FORMAT (Clear, Memorizable Exam Answer):
+- Write simple academic English organized into numbered headings and inline points (1. **Heading:** 2–3 lines explanation).
+- Select ONLY sections relevant to the exact question (never repeat the same idea across Introduction, Body, and Conclusion).`
+        : `PART A / PART B — 5-MARK STANDARD (Target ~3/4 A4 Page When Topic Requires It — NEVER Add Filler):
+- Include an introduction of ~2–3 lines ONLY when needed.
+- Include ~4–6 meaningful numbered points when the question requires them, each explained clearly in ~2–3 lines.
+- MANDATORY INLINE POINT FORMAT:
+  1. **Point Heading:** Clear 2–3 line academic explanation immediately following the heading.
+  2. **Second Heading:** Clear 2–3 line explanation immediately following the heading.
+- Include examples or a brief conclusion ONLY when useful or required.
+- Combine overlapping ideas and NEVER repeat the definition or explanations across separate paragraphs and heading lists.`;
 
     const questionSpecificGuide = {
-      Definition: marksNum <= 2 ? partCGuidanceByType.Definition : "Direct definition -> brief explanation -> important numbered points -> example if necessary.",
-      Example: marksNum <= 2 ? partCGuidanceByType.Example : "Definition / explanation -> important numbered points -> worked example.",
-      Explain: marksNum <= 2 ? partCGuidanceByType.Explain : "Introduction -> main explanation in numbered points -> working principle -> relevant example.",
-      Differentiate: marksNum <= 2 ? partCGuidanceByType.Differentiate : "Brief introduction -> Markdown comparison table (`| Criteria | Concept A | Concept B |` comparing the actual requested concepts) -> short conclusion if useful.",
-      Advantages: "Introduction -> separate numbered points explaining every important advantage/disadvantage.",
+      Definition: marksNum <= 2 ? partCGuidanceByType.Definition : "1. Clear formal definition -> 2. Concise explanation in 3–5 numbered inline points (`1. **Aspect:** explanation`) -> 3. Example only if required.",
+      Example: marksNum <= 2 ? partCGuidanceByType.Example : "1. Brief definition/introduction (2–3 lines) -> 2. Numbered points explaining the concept -> 3. Clear worked example.",
+      Explain: marksNum <= 2 ? partCGuidanceByType.Explain : "1. Short 2–3 line introduction -> 2. 4–6 numbered points (`1. **Point Heading:** 2–3 lines explanation immediately after heading`) -> 3. Brief example or conclusion only when appropriate.",
+      Differentiate: marksNum <= 2 ? partCGuidanceByType.Differentiate : "Use a crisp Markdown comparison table (`| Criteria | Concept A | Concept B |`) with 5–6 meaningful technical differences. Avoid unnecessary paragraphs before or after the table.",
+      Advantages: marksNum <= 2 ? partCGuidanceByType.Advantages : "Use numbered headings (`1. **Point:** 2–3 lines explanation` directly below/inline) grouped cleanly into Advantages and/or Disadvantages only as asked. NEVER add a separate list of headings after the explanations.",
+      Characteristics: marksNum <= 2 ? partCGuidanceByType.Characteristics : "Short 2-line introduction (if needed) -> 4–6 numbered points where each point has a heading immediately followed by its 2–3 line explanation (`1. **Characteristic:** explanation`).",
+      Diagram: marksNum <= 2 ? partCGuidanceByType.Diagram : "Short 2-line introduction -> concept-specific ASCII `diagram` fenced block -> numbered explanation of key components (`1. **Component:** role and working`).",
       Algorithm: marksNum <= 2
         ? partCGuidanceByType.Algorithm
         : allowCode
-        ? "Problem statement -> numbered algorithm steps (Input, Output, Steps) -> step-by-step explanation -> time & space complexity. Do NOT add programming code unless explicitly asked to write a program."
-        : "Problem statement -> numbered algorithm/pseudocode steps -> step-by-step explanation -> example/trace -> time & space complexity. Do NOT include any programming language code.",
-      Numerical: marksNum <= 2 ? partCGuidanceByType.Numerical : "Given data -> required result -> exact formula -> step-by-step calculations -> final answer.",
-      Recurrence: marksNum <= 2 ? partCGuidanceByType.Recurrence : "Original recurrence relation -> solving method (Master Theorem / Substitution / Recursion Tree) -> intermediate mathematical steps -> final result & asymptotic complexity (Θ, O, Ω).",
+        ? "Short introduction (2 lines) -> clearly numbered algorithm steps -> clean pseudocode when appropriate -> Time and Space Complexity. Do NOT include C/Java/Python program code unless explicitly asked to write a program."
+        : "Short introduction (2 lines) -> clearly numbered algorithm steps -> clean pseudocode when appropriate -> Time and Space Complexity. Do NOT include any programming language code.",
+      Numerical: marksNum <= 2 ? partCGuidanceByType.Numerical : "### 1. Given Data\n### 2. Required Formula\n### 3. Step-by-Step Calculations\n### 4. Final Answer (with brief explanation where necessary).",
+      Recurrence: marksNum <= 2 ? partCGuidanceByType.Recurrence : "### 1. Given Recurrence Relation\n### 2. Required Formula / Method\n### 3. Step-by-Step Calculations\n### 4. Final Asymptotic Bound (O, Θ, Ω).",
       Program: allowCode
-        ? `Explanation -> numbered Algorithm steps -> complete syntactically valid ${codingLanguage} code inside a fenced code block (preserve indentation, braces, operators, comments) -> Sample Input & Sample Output -> short explanation.`
-        : "Include Programming Code is set to NO: provide clear problem explanation, numbered Algorithm / Pseudocode steps, and worked dry-run trace without C/Java/Python source code."
+        ? `Short intro -> numbered Algorithm steps -> complete syntactically valid ${codingLanguage} code inside a fenced code block (preserve indentation, braces, operators, comments) -> Sample Input & Output -> brief complexity note.`
+        : "Include Programming Code is set to NO: give a short introduction, clearly numbered Algorithm / Pseudocode steps, and Time/Space Complexity without C/Java/Python code."
     };
 
     const retryClause =
       Array.isArray(validationFeedback) && validationFeedback.length
-        ? `\nCRITICAL FIX REQUIRED ON THIS RETRY:\n- Fix these specific gaps from the previous draft: ${validationFeedback.join("; ")}\n`
+        ? `\nCRITICAL FIX REQUIRED ON THIS RETRY:\n- Fix these specific issues from the previous draft: ${validationFeedback.join("; ")}\n`
         : "";
 
-    return `You are SemesterVerse AI, a senior B.Tech university professor preparing an official university exam answer key.
-Answer strictly ONE question accurately in clean, numbered, point-wise **Markdown** (NOT JSON).
+    return `You are SemesterVerse AI, an experienced university professor writing simple, accurate, easy-to-memorize B.Tech examination answers.
+Answer strictly ONE question in clean **Markdown** (NOT JSON).
 
 CONTEXT:
 - Subject: ${subjectName}
@@ -1810,25 +1858,25 @@ CONTEXT:
 - Include Programming Code: ${allowCode ? `Yes (language: ${codingLanguage}, ONLY if explicitly requested by the question)` : "No (strictly forbid C/Java/Python code)"}
 - Module Syllabus Context: ${(syllabusTopics || []).slice(0, 12).map((t) => t.name || t).join(", ") || "N/A"}
 - Exact Original Question (${qObj.originalNumber || "Q1"}): ${qText}
-- Question Type: ${qType}
+- Detected Question Type: ${qType}
 
 MARKS STRUCTURE & LENGTH RULE:
 ${marksBlueprint}
 
 QUESTION-TYPE STRUCTURE (${qType}):
 - ${questionSpecificGuide[qType] || questionSpecificGuide.Explain}
-- Highlight important technical terms with **bold** inside numbered points.
-- Never omit content or say "Refer to Q1" — provide a complete, independently understandable answer.
-- ${needsDiagram && marksNum > 2 ? "Include a concept-specific ASCII `diagram` fenced block showing the actual structure/flow." : "Include a diagram ONLY if technically essential — never output generic Input -> Output boxes."}
+- Keep vocabulary simple and natural — suitable for directly memorizing and writing in university exams.
+- Complete answer independently (never replace with "Refer to Q1").
+- ${needsDiagram && marksNum > 2 && qType !== "Diagram" ? "Include a concept-specific ASCII `diagram` fenced block and explain its components." : "Include a diagram ONLY if required by the question — never generate generic Input -> Output boxes."}
 
-MATHEMATICAL & PROGRAMMING SYMBOLS RULE:
-- Preserve exact Unicode math symbols where applicable: ≤, ≥, ≠, ≈, ∑, ∏, √, ∞, ∈, ∉, ∪, ∩, α, β, θ, λ, μ, Ω, Θ, ∀, ∃, ⇒, ⇔, O(n), Ω(n), Θ(n), T(n), T(n/2), log₂ n, x², x³, 2ⁿ.
-- When code is allowed and required, preserve exact indentation and operators: { } [ ] ( ) < > <= >= == != ++ -- && || ! % -> => ; : // /* */.
-
-STRICTLY PROHIBITED:
-- Generic filler sentences, repetitive conclusions, one-word bullet stubs, fake algorithms/tables, unrequested code, or mentions of API keys/JSON.
+POINT-WISE & REPETITION CONTROL (MANDATORY):
+- WRONG: writing explanations in separate paragraphs and listing headings afterward, OR repeating the same definition/example across multiple sections.
+- RIGHT: Every point heading MUST have its explanation immediately inline on the same item: \`1. **Heading:** 2–3 line clear explanation.\`
+- Never invent formulas or facts if context is insufficient; rely only on verified academic principles.
+- Preserve exact Unicode math symbols (≤, ≥, ≠, ≈, ∑, ∏, √, ∞, ∈, ∉, ∪, ∩, α, β, θ, λ, μ, Ω, Θ, ∀, ∃, ⇒, ⇔, O(n), Θ(n), log₂ n, x², 2ⁿ).
+- Avoid generic filler sentences, forced conclusions, and irrelevant Advantages/Disadvantages/Characteristics sections.
 ${retryClause}
-Write the complete exam-ready Markdown answer starting directly with \`### 1.\`:`;
+Write the clean, structured Markdown answer starting directly with \`### 1.\`:`;
   }
 
   async function generateSingleQaQuestionWithByok({

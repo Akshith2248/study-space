@@ -1086,13 +1086,14 @@ def handle_generate_content(payload):
 
     if activity == "qa":
         fallback_fn = build_no_qa_key_error
-        prompt_spec = f"""Generate accurate, exam-oriented B.Tech answers strictly for:
+        prompt_spec = f"""Generate accurate, easy-to-memorize B.Tech exam answers in simple academic English strictly for:
 Subject: {subj} | Module: {mod.get('name')} | Category: {payload.get('category', 'All Parts')} | Include Code: {payload.get('includeCode', 'No')} | Programming Language (only if code allowed & requested): {payload.get('codingLanguage', 'C')}
 Rules:
-1. Simple, clear academic B.Tech English. Never use long unbroken paragraphs—use numbered headings, numbered points with crisp explanations, comparison tables, and clean ASCII diagrams where relevant.
-2. Official Marks Depth: Part A & Part B = 5M (developed exam-oriented answers with definition/intro, numbered points, characteristics/working/example/algorithm/complexity as relevant). Part C = 2M (short, direct answers — 3-5 lines; comparison table for Difference; concise steps for Algorithm; formula + steps for Numerical; direct definition + 1-2 points; NEVER include long intros, advantages, disadvantages, characteristics, lengthy examples, diagrams, or conclusions).
-3. Algorithms/Coding: Follow user setting 'Include Code'. If No, never generate C/Java/Python code.
-4. Related Questions: Preserve every originalNumber and provide a full, adapted answer for each question (never replace an answer with 'Refer to Q1').
+1. Structure by question type: Definition (definition + explanation + example if needed), Explain/Describe (2-3 line intro + 4-6 numbered inline points + example/conclusion if needed), Advantages/Disadvantages (numbered headings immediately followed by explanations, no separate heading list afterward), Difference (comparison table without unnecessary paragraphs), Characteristics/Features (numbered heading + short explanation points), Algorithm (short intro + numbered steps + pseudocode + complexity), Numerical (Given data -> formula -> steps -> final answer), Diagram-based (diagram only if required + component explanations).
+2. Inline point rule: Every numbered point MUST place heading and explanation together immediately (e.g., "1. Soil Microorganism Destruction: Explanation in 2-3 clear lines."). Never separate paragraphs from headings or repeat definitions across sections.
+3. Official Marks Depth: Part A & Part B = 5M (2-3 line intro when needed + 4-6 meaningful points of 2-3 lines each, targeting ~3/4 A4 page without filler). Part C = 2M (short, direct 3-5 line answers; no long intros, unrequested advantages/characteristics, diagrams, or conclusions).
+4. Algorithms/Coding: Follow user setting 'Include Code'. If No, never generate C/Java/Python code.
+5. Complete Independent Answers: Preserve every originalNumber and answer each question completely (never replace with 'Refer to Q1').
 Questions: {json.dumps(questions[:25])}
 Module Context: {json.dumps(mod.get('topics', [])[:20])}
 Return ONLY valid JSON: {{"activity":"qa","subjectName":"{subj}","moduleName":"{mod.get('name')}","category":"{payload.get('category')}","detailLevel":"{payload.get('detailLevel')}","items":[{{"number":"Q1","originalNumber":"Q1","question":"original wording","part":"Part B","marks":"5M","duplicateOf":null,"sourceRef":"ref","answerBlocks":[{{"heading":"1. Definition","text":"..."}},{{"heading":"2. Characteristics","points":["Point 1: ...","Point 2: ..."]}},{{"heading":"Comparison Table","table":{{"headers":["Basis","A","B"],"rows":[["x","y","z"]]}}}},{{"heading":"Algorithm","points":["Step 1: ..."]}},{{"heading":"Program","code":"...","sampleIo":"Input: ...\nOutput: ..."}}],"validation":{{"passed":true,"notes":[]}}}}]}}"""
