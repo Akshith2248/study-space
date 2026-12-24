@@ -620,8 +620,14 @@ window.StudySpace.PdfGenerator = (() => {
       pdf.setFont(BODY_FONT, "bold");
       pdf.text("Section:", margin, 47);
       pdf.setFont(BODY_FONT, "normal");
-      const secText = docData.partSection || docData.category || "Selected Questions";
-      pdf.text(normalizeUnicodeText(secText), margin + 18, 47);
+      const rawSec = docData.partSection || docData.category || "Selected Questions";
+      const secMarksTag =
+        /^part\s+c$/i.test(rawSec)
+          ? `${rawSec} (2 Marks)`
+          : /^part\s+[ab]$/i.test(rawSec)
+          ? `${rawSec} (5 Marks)`
+          : rawSec;
+      pdf.text(normalizeUnicodeText(secMarksTag), margin + 18, 47);
 
       pdf.setLineWidth(0.3);
       pdf.line(margin, 51, pageWidth - margin, 51);

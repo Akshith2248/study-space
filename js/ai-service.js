@@ -807,7 +807,7 @@ window.StudySpace.AiService = (() => {
     }
 
     const danglingMatch = stripped.match(
-      /\b(of|on|in|for|to|at|by|from|with|using|into|and|or|the|a|an|between|among|following|merge|steps|given|below|shown|sort|search|tree|graph|various|several|different|respective|asymptotic|priori|posteriori|advantages|disadvantages|characteristics|properties|features|applications|limitations|types|kinds|methods|techniques)\s*$/i
+      /\b(of|on|in|for|to|at|by|from|with|using|into|and|or|the|a|an|between|among|following|merge|given|below|shown|various|several|different|respective|asymptotic|priori|posteriori)\s*$/i
     );
     if (danglingMatch && !clean.trim().endsWith("?")) {
       return {
@@ -883,7 +883,8 @@ window.StudySpace.AiService = (() => {
 
     const pageRe = /^===\s*Page\s+(\d+)\s*===$/i;
     const modRe = /^(?:module|unit|chapter)\s*[-:]?\s*([0-9ivx]+)\b[:.\-\s]*(.*)$/i;
-    const partRe = /^(?:PART|SECTION)\s+([A-C])\b/i;
+    const partRe = /^(?:PART|SECTION)\s*[-–—:.]?\s*([A-C])\b/i;
+    const inlinePartRe = /[\(\[]\s*Part\s*[-:]?\s*([A-C])\s*[\)\]]/i;
     const rowRe = /^(?:Q\.?\s*)?(\d{1,2}(?:\s*\([a-z]\)|[a-z])?)(?:[.)]\s*|\s+)(.*)$/i;
     const taxRe = /^(?:Understand|Remember|Apply|Analyze|Evaluate|Create)\b/i;
     const rubRe = /^(?:Learner\s+to\s+recal+|The\s+learner\s+|Learners\s+)/i;
@@ -893,6 +894,7 @@ window.StudySpace.AiService = (() => {
     const questions = [];
     let currentMod = null;
     let currentPart = "Part A";
+    let hasExplicitPart = false;
     let currentPage = 1;
     let qStartPage = 1;
     let pageHasDiagram = false;
@@ -942,14 +944,17 @@ window.StudySpace.AiService = (() => {
       if (!currentMod) currentMod = ensureModule("1", `${subjectName} Overview`);
       const fullRaw = qBuf.join(" ").replace(/\s+/g, " ").trim();
       const origNum = qNumBuf || String(questions.length + 1);
-      const officialMarks = officialMarksForPart(currentPart);
+      const inlinePM = fullRaw.match(inlinePartRe);
+      const effectivePart = inlinePM ? `Part ${inlinePM[1].toUpperCase()}` : currentPart;
+      const partCertain = hasExplicitPart || Boolean(inlinePM);
+      const officialMarks = officialMarksForPart(effectivePart);
       const marksMatch =
         fullRaw.match(/[\(\[]\s*(\d{1,2})\s*(?:M|marks?)\s*[\)\]]/i) ||
         fullRaw.match(/\b(\d{1,2})\s*(?:marks?)\b/i);
       const marks = marksMatch ? `${marksMatch[1]}M` : officialMarks;
       const marksConflict = Boolean(marksMatch && marks !== officialMarks);
       const marksConflictReason = marksConflict
-        ? `Source specifies ${marks}, while official scheme expects ${currentPart} = ${officialMarks}.`
+        ? `Source specifies ${marks}, while official scheme expects ${effectivePart} = ${officialMarks}.`
         : "";
 
       const fullQ = fullRaw.replace(/\s+(?:Understand|Remember|Apply|Analyze|Evaluate|Create)(?:\s+CO\d+)?$/i, "").trim();
@@ -960,12 +965,20 @@ window.StudySpace.AiService = (() => {
       inRubric = false;
       if (fullQ.length < 8) return;
 
-      const { needsReview, reviewReason } = assessQuestionCompleteness(fullQ, pageHasDiagram);
+      const comp = assessQuestionCompleteness(fullQ, pageHasDiagram);
+      const partUncertain = !partCertain;
+      const needsReview = Boolean(comp.needsReview || partUncertain);
+      const reviewReasons = [];
+      if (comp.reviewReason) reviewReasons.push(comp.reviewReason);
+      if (partUncertain) {
+        reviewReasons.push("Question part (Part A / B / C) could not be identified confidently from the PDF — click Fix / Verify to select the exact Part.");
+      }
+      const reviewReason = reviewReasons.join(" ");
       const tName = cleanQuestionPhraseClient(fullQ);
       if (currentMod.topics.length < 20 && !currentMod.topics.some((t) => t.name.toLowerCase() === tName.toLowerCase())) {
         currentMod.topics.push({
           name: tName,
-          importance: currentPart === "Part A" || currentPart === "Part B" ? "High" : "Medium",
+          importance: effectivePart === "Part A" || effectivePart === "Part B" ? "High" : "Medium",
           subtopics: [],
           syllabusContext: `${fullQ} (${filename} p.${capturedPage})`,
           sourceRef: `${filename} (p.${capturedPage})`
@@ -974,7 +987,8 @@ window.StudySpace.AiService = (() => {
       questions.push({
         originalNumber: /^Q/i.test(origNum) ? origNum : `Q${origNum}`,
         question: fullQ,
-        part: currentPart,
+        part: effectivePart,
+        partUncertain,
         marks,
         officialMarks,
         marksConflict,
@@ -1015,6 +1029,7 @@ window.StudySpace.AiService = (() => {
       if (pm) {
         flushQ();
         currentPart = `Part ${pm[1].toUpperCase()}`;
+        hasExplicitPart = true;
         currentQInt = 0;
         continue;
       }
@@ -1320,6 +1335,9 @@ window.StudySpace.AiService = (() => {
     if (/\b(?:advantages|disadvantages|merits|demerits|pros\s+and\s+cons|limitations|benefits)\b/i.test(q)) {
       return { type: "Advantages", needsDiagram };
     }
+    if (/\b(?:give\s+(?:an?\s+)?examples?|with\s+(?:an?\s+)?example|illustrate\s+with)\b/i.test(q) && !/^(?:explain|discuss|describe|list|state)\b/i.test(q)) {
+      return { type: "Example", needsDiagram };
+    }
     if (/^(?:what\s+is|define|state\s+the\s+definition)\b/i.test(q)) {
       return { type: "Definition", needsDiagram };
     }
@@ -1586,8 +1604,14 @@ window.StudySpace.AiService = (() => {
       if (flatText.length < 55) {
         issues.push("2M Part C answer is too short/empty.");
       }
-      if (flatText.length > 1350) {
+      if (flatText.length > 1150) {
         issues.push("2M Part C answer is overly verbose; keep Part C short and direct (3–5 meaningful lines).");
+      }
+      if (
+        !/\b(?:advantages|disadvantages|characteristics|features)\b/i.test(qText) &&
+        item.answerBlocks.some((b) => /\b(?:advantages|disadvantages|characteristics|conclusion)\b/i.test(String(b.heading || "")))
+      ) {
+        issues.push("2M Part C answers must not include unnecessary Advantages, Disadvantages, Characteristics, or Conclusion headings.");
       }
     }
 
@@ -1634,10 +1658,14 @@ window.StudySpace.AiService = (() => {
         issues.push("Programming question is missing sample input/output.");
       }
     }
-    if (qType === "Differentiate" && marksNum >= 5) {
+    if (qType === "Differentiate") {
       const hasValidTable = item.answerBlocks.some((b) => b.table && Array.isArray(b.table.headers) && b.table.headers.length >= 2 && Array.isArray(b.table.rows) && b.table.rows.length >= 2);
       if (!hasValidTable) {
-        issues.push("Comparison/Differentiate question needs a structured comparison table.");
+        issues.push(
+          marksNum <= 2
+            ? "2M Difference question should include a small comparison table."
+            : "Comparison/Differentiate question needs a structured comparison table."
+        );
       }
     }
     if ((qType === "Numerical" || qType === "Recurrence") && !/=/.test(flatText)) {
@@ -1662,13 +1690,22 @@ window.StudySpace.AiService = (() => {
     const marksNum = parseInt(marksStr, 10) || (partStr.toUpperCase().includes("PART C") ? 2 : 5);
     const { type: qType, needsDiagram } = detectQuestionType(qText);
 
+    const partCGuidanceByType = {
+      Definition: "Give the exact formal definition followed by a crisp 1–2 sentence explanation (no lengthy intro).",
+      Example: "Give a short definition or direct explanation followed by 1 brief, concrete example.",
+      Differentiate: "Provide a small, relevant Markdown comparison table (`| Criteria | Concept A | Concept B |`) with 3–4 concise rows — no lengthy paragraph.",
+      Algorithm: "Provide the concise numbered algorithm steps (Input, Output, Steps) only — keep it direct for 2 marks.",
+      Numerical: "State the required formula and show essential calculation steps leading to the final answer.",
+      Recurrence: "State the recurrence formula, apply the solving formula/theorem concisely, and state the final bound.",
+      Explain: "Conceptual 2M question: give the direct answer first, followed by 1–2 important numbered technical points."
+    };
+
     const marksBlueprint =
       marksNum <= 2
-        ? `PART C / 2-MARK FORMAT (Short & Direct, ~3–5 meaningful lines total):
-1. ### 1. Direct Definition / Answer (1–2 crisp sentences answering the exact question).
-2. ### 2. Key Points (1–2 concise numbered technical points).
-3. ### 3. Formula or Brief Example (include ONLY if required by the question).
-STRICT 2M RULES: Avoid long introductions, avoid forced conclusions, NO diagrams, NO programming code.`
+        ? `PART C / 2-MARK FORMAT (Short & Direct, ~3–5 meaningful lines total — NEVER pad to fill space):
+1. Target Type (${qType}): ${partCGuidanceByType[qType] || partCGuidanceByType.Explain}
+2. Format cleanly in numbered headings/points (or small Markdown table for Difference questions).
+STRICT 2M PROHIBITIONS: Do NOT include long introductions, Advantages, Disadvantages, Characteristics, lengthy examples, diagrams, or conclusions, and NO programming code.`
         : marksNum >= 10
         ? `10-MARK FORMAT (Detailed Exam Sheet):
 Select only relevant components:
@@ -1688,15 +1725,18 @@ Select ONLY relevant sections (never force irrelevant headings):
 - Conclusion (only when appropriate — no two-line stubs and no textbook bloat).`;
 
     const questionSpecificGuide = {
-      Definition: "Direct definition -> brief explanation -> important numbered points -> example if necessary.",
-      Explain: "Introduction -> main explanation in numbered points -> working principle -> relevant example.",
-      Differentiate: "Brief introduction -> Markdown comparison table (`| Criteria | Concept A | Concept B |` comparing the actual requested concepts) -> short conclusion if useful.",
+      Definition: marksNum <= 2 ? partCGuidanceByType.Definition : "Direct definition -> brief explanation -> important numbered points -> example if necessary.",
+      Example: marksNum <= 2 ? partCGuidanceByType.Example : "Definition / explanation -> important numbered points -> worked example.",
+      Explain: marksNum <= 2 ? partCGuidanceByType.Explain : "Introduction -> main explanation in numbered points -> working principle -> relevant example.",
+      Differentiate: marksNum <= 2 ? partCGuidanceByType.Differentiate : "Brief introduction -> Markdown comparison table (`| Criteria | Concept A | Concept B |` comparing the actual requested concepts) -> short conclusion if useful.",
       Advantages: "Introduction -> separate numbered points explaining every important advantage/disadvantage.",
-      Algorithm: allowCode
+      Algorithm: marksNum <= 2
+        ? partCGuidanceByType.Algorithm
+        : allowCode
         ? "Problem statement -> numbered algorithm steps (Input, Output, Steps) -> step-by-step explanation -> time & space complexity. Do NOT add programming code unless explicitly asked to write a program."
         : "Problem statement -> numbered algorithm/pseudocode steps -> step-by-step explanation -> example/trace -> time & space complexity. Do NOT include any programming language code.",
-      Numerical: "Given data -> required result -> exact formula -> step-by-step calculations -> final answer.",
-      Recurrence: "Original recurrence relation -> solving method (Master Theorem / Substitution / Recursion Tree) -> intermediate mathematical steps -> final result & asymptotic complexity (Θ, O, Ω).",
+      Numerical: marksNum <= 2 ? partCGuidanceByType.Numerical : "Given data -> required result -> exact formula -> step-by-step calculations -> final answer.",
+      Recurrence: marksNum <= 2 ? partCGuidanceByType.Recurrence : "Original recurrence relation -> solving method (Master Theorem / Substitution / Recursion Tree) -> intermediate mathematical steps -> final result & asymptotic complexity (Θ, O, Ω).",
       Program: allowCode
         ? `Explanation -> numbered Algorithm steps -> complete syntactically valid ${codingLanguage} code inside a fenced code block (preserve indentation, braces, operators, comments) -> Sample Input & Sample Output -> short explanation.`
         : "Include Programming Code is set to NO: provide clear problem explanation, numbered Algorithm / Pseudocode steps, and worked dry-run trace without C/Java/Python source code."

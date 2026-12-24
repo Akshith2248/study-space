@@ -34,13 +34,13 @@ window.StudySpace.ViewsPrep = (() => {
   };
 
   const PART_SELECTION_OPTIONS = [
-    "All Parts",
-    "Part A",
-    "Part B",
-    "Part C",
-    "Part A + Part B",
-    "Part A + Part C",
-    "Part B + Part C"
+    { value: "All Parts", label: "All Parts (A + B + C)" },
+    { value: "Part A", label: "Part A" },
+    { value: "Part B", label: "Part B" },
+    { value: "Part C", label: "Part C" },
+    { value: "Part A + Part B", label: "Part A + Part B" },
+    { value: "Part A + Part C", label: "Part A + Part C" },
+    { value: "Part B + Part C", label: "Part B + Part C" }
   ];
 
   function resolveSelectedParts(selection) {
@@ -266,11 +266,14 @@ window.StudySpace.ViewsPrep = (() => {
     });
 
     const openMaterialFlow = () => {
-      window.StudySpace.ViewsAcademic.openAnalyzeMaterialsModal(ctx, (savedSubject) => {
+      window.StudySpace.ViewsAcademic.openAnalyzeMaterialsModal(ctx, (savedSubject, chosenPart) => {
         if (savedSubject) {
           workflowState.subjectId = savedSubject.id;
           workflowState.moduleId = savedSubject.modules?.[0]?.id || null;
           workflowState.generatedDoc = null;
+        }
+        if (chosenPart) {
+          workflowState.qaCategory = chosenPart;
         }
         renderPrepView(root, ctx, safeActivity, workflowState.subjectId, workflowState.moduleId);
       });
@@ -311,8 +314,14 @@ window.StudySpace.ViewsPrep = (() => {
         const docData = workflowState.generatedDoc;
         try {
           if (docData.activity === "qa" && Array.isArray(docData.partDocs) && docData.partDocs.length > 0) {
+            const readyPartDocs = docData.partDocs.filter((p) => p.completedCount > 0);
+            if (readyPartDocs.length === 0) {
+              showToast("Generate answers for at least one question before downloading.", "warning");
+              return;
+            }
+            const skippedParts = docData.partDocs.filter((p) => p.completedCount === 0).map((p) => p.partSection);
             const downloadedFiles = [];
-            for (const pDoc of docData.partDocs) {
+            for (const pDoc of readyPartDocs) {
               const fname = await generateAcademicPdf(pDoc);
               if (fname) downloadedFiles.push(fname);
               const record = buildGeneratedPdfRecord({
@@ -330,7 +339,8 @@ window.StudySpace.ViewsPrep = (() => {
               });
               await new Promise((r) => setTimeout(r, 250));
             }
-            showToast(`Downloaded ${downloadedFiles.join(", ")}!`);
+            const skippedNote = skippedParts.length ? ` (Skipped empty: ${skippedParts.join(", ")})` : "";
+            showToast(`Downloaded ${downloadedFiles.join(", ")}${skippedNote}!`);
             return;
           }
 
@@ -360,6 +370,10 @@ window.StudySpace.ViewsPrep = (() => {
           const targetPart = btn.dataset.downloadPart;
           const partDoc = (workflowState.generatedDoc?.partDocs || []).find((p) => p.partSection === targetPart);
           if (!partDoc) return;
+          if (partDoc.completedCount === 0) {
+            showToast(`No generated answers in ${targetPart} yet. Generate ${targetPart} questions first.`, "warning");
+            return;
+          }
           try {
             const fname = await generateAcademicPdf(partDoc);
             showToast(`Downloaded ${fname || targetPart} PDF!`);
@@ -500,7 +514,7 @@ window.StudySpace.ViewsPrep = (() => {
               <label for="qaCategorySel">Select Parts (Optional)</label>
               <select id="qaCategorySel" class="select-control">
                 ${PART_SELECTION_OPTIONS
-                  .map((opt) => `<option value="${opt}" ${workflowState.qaCategory === opt ? "selected" : ""}>${opt}</option>`)
+                  .map((opt) => `<option value="${opt.value}" ${workflowState.qaCategory === opt.value ? "selected" : ""}>${opt.label}</option>`)
                   .join("")}
               </select>
             </div>
@@ -762,6 +776,7 @@ window.StudySpace.ViewsPrep = (() => {
         if (target) {
           target.question = newText;
           target.part = newPart;
+          target.partUncertain = false;
           target.marks = newMarks;
           const expected = String(newPart).toUpperCase().includes("PART C") ? "2M" : "5M";
           target.officialMarks = expected;

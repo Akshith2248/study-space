@@ -499,7 +499,7 @@ window.StudySpace.ViewsAcademic = (() => {
       totalModules: modules.length,
       totalQuestions: questions.length,
       needsReviewCount: questions.filter((q) => Boolean(q.needsReview)).length,
-      similarQuestionsCount: questions.filter((q) => Boolean(q.duplicateOf)).length
+      similarQuestionsCount: questions.filter((q) => Boolean(q.relatedTo || q.duplicateOf)).length
     });
 
     const drawReview = () => {
@@ -591,15 +591,22 @@ window.StudySpace.ViewsAcademic = (() => {
         ${
           reviewQuestions.length > 0
             ? `<div style="margin-bottom: 12px;">
-                <strong style="font-size: 0.88rem; color: var(--yellow-accent);">Questions Flagged Needs Review (${reviewQuestions.length}) — Complete or verify wording before AI generation:</strong>
+                <strong style="font-size: 0.88rem; color: var(--yellow-accent);">Questions Flagged Needs Review (${reviewQuestions.length}) — Complete wording or confirm Part before AI generation:</strong>
                 <div style="max-height: 20vh; overflow-y: auto; margin-top: 8px; display: flex; flex-direction: column; gap: 8px;">
                   ${reviewQuestions
                     .map(
                       ({ q, qi }) => `
                     <div class="sv-analysis-mod" style="border-color: var(--yellow-mid); background: var(--yellow-bg); margin-bottom: 0;">
-                      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 0.78rem;">
+                      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 0.78rem; flex-wrap: wrap;">
                         <span><strong>${esc(q.originalNumber || "Q")}</strong> • Module ${esc(q.moduleNumber)} • ${esc(q.marks || "5M")} • Page ${esc(q.pageNumber || 1)}</span>
-                        <span class="badge badge-medium">Needs Review</span>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <select class="select-control" style="padding: 2px 8px; font-size: 0.76rem; height: auto;" data-ar-editpart="${qi}">
+                            ${["Part A", "Part B", "Part C"]
+                              .map((pt) => `<option value="${pt}" ${q.part === pt ? "selected" : ""}>${pt} (${pt === "Part C" ? "2M" : "5M"})</option>`)
+                              .join("")}
+                          </select>
+                          <span class="badge badge-medium">Needs Review</span>
+                        </div>
                       </div>
                       <textarea class="textarea-control" rows="2" data-ar-editq="${qi}">${esc(q.question)}</textarea>
                       ${q.reviewReason ? `<div style="font-size: 0.75rem; color: var(--yellow-accent); margin-top: 4px;">${esc(q.reviewReason)}</div>` : ""}
@@ -607,6 +614,23 @@ window.StudySpace.ViewsAcademic = (() => {
                     )
                     .join("")}
                 </div>
+              </div>`
+            : ""
+        }
+
+        ${
+          questions.length > 0
+            ? `<div class="form-group" style="margin-bottom: 10px;">
+                <label for="arPartChoiceSel">Select Parts to Generate Answers For (Q&amp;A)</label>
+                <select id="arPartChoiceSel" class="select-control">
+                  <option value="All Parts">All Parts (A + B + C)</option>
+                  <option value="Part A">Part A (5 Marks)</option>
+                  <option value="Part B">Part B (5 Marks)</option>
+                  <option value="Part C">Part C (2 Marks)</option>
+                  <option value="Part A + Part B">Part A + Part B</option>
+                  <option value="Part A + Part C">Part A + Part C</option>
+                  <option value="Part B + Part C">Part B + Part C</option>
+                </select>
               </div>`
             : ""
         }
@@ -625,6 +649,21 @@ window.StudySpace.ViewsAcademic = (() => {
           const qi = Number(ta.dataset.arEditq);
           questions[qi].question = ta.value;
           const comp = assessQuestionCompleteness(ta.value, Boolean(questions[qi].hasDiagram));
+          questions[qi].needsReview = Boolean(comp.needsReview || questions[qi].partUncertain);
+          questions[qi].reviewReason = comp.reviewReason || (questions[qi].partUncertain ? "Confirm Part A / B / C classification." : "");
+        };
+      });
+
+      document.querySelectorAll("[data-ar-editpart]").forEach((sel) => {
+        sel.onchange = () => {
+          const qi = Number(sel.dataset.arEditpart);
+          const chosenPart = sel.value;
+          const officialMarks = chosenPart === "Part C" ? "2M" : "5M";
+          questions[qi].part = chosenPart;
+          questions[qi].partUncertain = false;
+          questions[qi].officialMarks = officialMarks;
+          if (!questions[qi].marksConflict) questions[qi].marks = officialMarks;
+          const comp = assessQuestionCompleteness(questions[qi].question, Boolean(questions[qi].hasDiagram));
           questions[qi].needsReview = comp.needsReview;
           questions[qi].reviewReason = comp.reviewReason;
         };
@@ -784,10 +823,11 @@ window.StudySpace.ViewsAcademic = (() => {
           savedSubjectRef = targetSub;
         });
 
+        const chosenPartForQa = document.getElementById("arPartChoiceSel")?.value || "All Parts";
         closeModal();
         showToast(`Saved "${subjName}" with ${modules.length} module(s) & ${questions.length} questions!`);
         if (typeof onSavedCallback === "function") {
-          onSavedCallback(savedSubjectRef);
+          onSavedCallback(savedSubjectRef, chosenPartForQa);
         } else {
           navigate(`subjects/${savedSubjectRef.id}`);
         }

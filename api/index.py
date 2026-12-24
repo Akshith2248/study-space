@@ -88,6 +88,7 @@ def call_openai(prompt_text):
     if not api_key:
         return None
     model = os.environ.get("OPENAI_MODEL", "gpt-4o-mini").strip()
+    timeout_sec = max(15, min(600, int(os.environ.get("GEMINI_TIMEOUT_SECONDS", "120") or 120)))
     body = json.dumps({
         "model": model,
         "messages": [
@@ -343,7 +344,7 @@ def assess_question_completeness(q_text, page_has_diagram=False):
         return True, "Question has an unclosed bracket or parenthesis; verify full wording across PDF lines/pages."
 
     dangling_tail = re.search(
-        r"\b(of|on|in|for|to|at|by|from|with|using|into|and|or|the|a|an|between|among|following|merge|steps|given|below|shown|sort|search|tree|graph|various|several|different|respective|asymptotic|priori|posteriori|advantages|disadvantages|characteristics|properties|features|applications|limitations|types|kinds|methods|techniques)\s*$",
+        r"\b(of|on|in|for|to|at|by|from|with|using|into|and|or|the|a|an|between|among|following|merge|given|below|shown|various|several|different|respective|asymptotic|priori|posteriori)\s*$",
         clean_stripped,
         re.I,
     )
@@ -399,7 +400,8 @@ def extract_academic_structure_fallback(sources):
     seen_hashes = set()
 
     module_re = re.compile(r"^(?:module|unit|chapter)\s*[-:]?\s*([0-9ivx]+)\b[:.\-\s]*(.*)$", re.I)
-    part_re = re.compile(r"^PART\s+([A-C])\b(.*)$", re.I)
+    part_re = re.compile(r"^(?:PART|SECTION)\s*[-–—:.]?\s*([A-C])\b(.*)$", re.I)
+    inline_part_re = re.compile(r"[\(\[]\s*Part\s*[-:]?\s*([A-C])\s*[\)\]]", re.I)
     row_re = re.compile(r"^(?:Q\.?\s*)?(\d{1,2}(?:\s*\([a-z]\)|[a-z])?)(?:[.)]\s*|\s+)(.*)$", re.I)
     tax_re = re.compile(r"^(?:Understand|Remember|Apply|Analyze|Evaluate|Create)\b", re.I)
     rub_re = re.compile(r"^(?:Learner\s+to\s+recal+|The\s+learner\s+|Learners\s+)", re.I)
@@ -467,6 +469,7 @@ def extract_academic_structure_fallback(sources):
 
         current_mod = None
         current_part = "Part A"
+        has_explicit_part = False
         current_page = 1
         q_start_page = 1
         page_has_diagram = False
@@ -494,7 +497,11 @@ def extract_academic_structure_fallback(sources):
             if len(full_q) < 8:
                 return
 
-            official_marks = official_marks_for_part(current_part)
+            inline_pm = inline_part_re.search(full_q)
+            effective_part = f"Part {inline_pm.group(1).upper()}" if inline_pm else current_part
+            part_certain = has_explicit_part or bool(inline_pm)
+
+            official_marks = official_marks_for_part(effective_part)
             marks_m = re.search(r"[\(\[]\s*(\d{1,2})\s*(?:M|marks?)\s*[\)\]]|\b(\d{1,2})\s+marks?\b", full_q, re.I)
             parsed_m = (marks_m.group(1) or marks_m.group(2)) if marks_m else None
             marks_conflict = False
@@ -503,11 +510,17 @@ def extract_academic_structure_fallback(sources):
                 marks = f"{parsed_m}M"
                 if marks != official_marks:
                     marks_conflict = True
-                    marks_conflict_reason = f"Source specifies {marks}, while official scheme expects {current_part} = {official_marks}."
+                    marks_conflict_reason = f"Source specifies {marks}, while official scheme expects {effective_part} = {official_marks}."
             else:
                 marks = official_marks
 
-            needs_review, review_reason = assess_question_completeness(full_q, page_has_diagram)
+            needs_review, comp_reason = assess_question_completeness(full_q, page_has_diagram)
+            part_uncertain = not part_certain
+            review_reasons = [r for r in [comp_reason] if r]
+            if part_uncertain:
+                needs_review = True
+                review_reasons.append("Question part (Part A / B / C) could not be identified confidently — verify Part before generating.")
+            review_reason = " ".join(review_reasons)
             clean_topic = clean_question_topic_phrase(full_q)[:110]
             mod_ref = current_mod or get_or_create_mod(1, "General")
             dkey = f"{mod_ref['moduleNumber']}:{question_dedupe_key(full_q)}"
@@ -521,7 +534,8 @@ def extract_academic_structure_fallback(sources):
             q_obj = {
                 "originalNumber": f"Q{orig_num}" if not str(orig_num).upper().startswith("Q") else str(orig_num),
                 "question": full_q,
-                "part": current_part,
+                "part": effective_part,
+                "partUncertain": part_uncertain,
                 "marks": marks,
                 "officialMarks": official_marks,
                 "marksConflict": marks_conflict,
@@ -608,6 +622,7 @@ def extract_academic_structure_fallback(sources):
                 if pm:
                     flush_qb_q()
                     current_part = f"Part {pm.group(1).upper()}"
+                    has_explicit_part = True
                     current_q_int = 0
                     i += 1
                     continue
@@ -1003,13 +1018,12 @@ def handle_generate_content(payload):
     if activity == "qa":
         fallback_fn = build_no_qa_key_error
         prompt_spec = f"""Generate accurate, exam-oriented B.Tech answers strictly for:
-Subject: {subj} | Module: {mod.get('name')} | Category: {payload.get('category', 'All Parts')} | Programming Language (if code needed without language specified): {payload.get('codingLanguage', 'C')}
+Subject: {subj} | Module: {mod.get('name')} | Category: {payload.get('category', 'All Parts')} | Include Code: {payload.get('includeCode', 'No')} | Programming Language (only if code allowed & requested): {payload.get('codingLanguage', 'C')}
 Rules:
-1. Simple, clear academic B.Tech English. Never use long unbroken paragraphs—use numbered headings, subheadings, numbered points with crisp explanations, comparison tables, and clean ASCII diagrams where relevant.
-2. Marks depth: 2M = short direct definition + key points; 5M = primary format (~3/4 A4 page, ~1.5 handwritten pages depth with clear headings); 10M = comprehensive headings, examples, diagram, complexity/conclusion.
-3. For Characteristics, Advantages, Disadvantages, Applications: provide at least 5 meaningful distinct points if supported by topic.
-4. Algorithms/Coding: If only algorithm requested -> Input/Output + numbered algorithm (no unrequested code). If program/code requested -> Algorithm + beginner-friendly complete code + Sample Input/Output + Time/Space complexity. If pure theory -> no forced code.
-5. Duplicates: Preserve every originalNumber; if a question has "duplicateOf" pointing to an earlier question number in this module with the same academic requirement, answer ONLY with "Refer to <duplicateOf> - Same answer." (or add extra requirement note if partially different).
+1. Simple, clear academic B.Tech English. Never use long unbroken paragraphs—use numbered headings, numbered points with crisp explanations, comparison tables, and clean ASCII diagrams where relevant.
+2. Official Marks Depth: Part A & Part B = 5M (developed exam-oriented answers with definition/intro, numbered points, characteristics/working/example/algorithm/complexity as relevant). Part C = 2M (short, direct answers — 3-5 lines; comparison table for Difference; concise steps for Algorithm; formula + steps for Numerical; direct definition + 1-2 points; NEVER include long intros, advantages, disadvantages, characteristics, lengthy examples, diagrams, or conclusions).
+3. Algorithms/Coding: Follow user setting 'Include Code'. If No, never generate C/Java/Python code.
+4. Related Questions: Preserve every originalNumber and provide a full, adapted answer for each question (never replace an answer with 'Refer to Q1').
 Questions: {json.dumps(questions[:25])}
 Module Context: {json.dumps(mod.get('topics', [])[:20])}
 Return ONLY valid JSON: {{"activity":"qa","subjectName":"{subj}","moduleName":"{mod.get('name')}","category":"{payload.get('category')}","detailLevel":"{payload.get('detailLevel')}","items":[{{"number":"Q1","originalNumber":"Q1","question":"original wording","part":"Part B","marks":"5M","duplicateOf":null,"sourceRef":"ref","answerBlocks":[{{"heading":"1. Definition","text":"..."}},{{"heading":"2. Characteristics","points":["Point 1: ...","Point 2: ..."]}},{{"heading":"Comparison Table","table":{{"headers":["Basis","A","B"],"rows":[["x","y","z"]]}}}},{{"heading":"Algorithm","points":["Step 1: ..."]}},{{"heading":"Program","code":"...","sampleIo":"Input: ...\nOutput: ..."}}],"validation":{{"passed":true,"notes":[]}}}}]}}"""
