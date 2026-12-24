@@ -1367,6 +1367,46 @@ window.StudySpace.AiService = (() => {
     /\[\s*input\s*\]\s*->\s*\[\s*(?:process|working)\s*\]\s*->\s*\[\s*output\s*\]/i
   ];
 
+  function extractQuestionSubparts(qText) {
+    const q = String(qText || "").replace(/\s+/g, " ").trim();
+    if (!q) return [];
+
+    // 1. Explicit lettered/roman subparts: (a) ... (b) ... OR a) ... b) ... OR (i) ... (ii) ...
+    const markerRe = /(?:^|\s)(\([a-e]\)|[a-e]\)|\((?:i|ii|iii|iv|v)\)|(?:i|ii|iii|iv|v)\))\s+/gi;
+    const matches = Array.from(q.matchAll(markerRe));
+    if (matches.length >= 2) {
+      const out = [];
+      for (let idx = 0; idx < matches.length; idx++) {
+        const cur = matches[idx];
+        const next = matches[idx + 1];
+        const label = cur[1].trim();
+        const start = cur.index + cur[0].length;
+        const end = next ? next.index : q.length;
+        const body = q.slice(start, end).trim();
+        if (body.length >= 4) out.push({ label, text: body });
+      }
+      if (out.length >= 2) return out;
+    }
+
+    // 2. Inline numbered sub-items: e.g. "Write a short note on 1. Single channel energy model 2. Y shaped energy model"
+    const numSubRe = /(?:^|\s)(\d+[.)])\s+/g;
+    const numMatches = Array.from(q.matchAll(numSubRe)).filter((m) => m.index > 3);
+    if (numMatches.length >= 2) {
+      const out = [];
+      for (let idx = 0; idx < numMatches.length; idx++) {
+        const cur = numMatches[idx];
+        const next = numMatches[idx + 1];
+        const start = cur.index + cur[0].length;
+        const end = next ? next.index : q.length;
+        const body = q.slice(start, end).trim();
+        if (body.length >= 4) out.push({ label: cur[1].trim(), text: body });
+      }
+      if (out.length >= 2) return out;
+    }
+
+    return [];
+  }
+
   function detectQuestionType(qText) {
     const q = String(qText || "").trim();
     const needsDiagram = /\b(?:diagram|flowchart|draw|sketch|architecture|block\s+diagram|illustrate\s+(?:with|using)\s+a?\s*diagram)\b/i.test(q);
@@ -1697,10 +1737,12 @@ window.StudySpace.AiService = (() => {
 
     const partStr = String(question?.part || item.part || "Part B").toUpperCase();
     const marksNum = parseInt(question?.marks || item.marks, 10) || (partStr.includes("PART C") ? 2 : 5);
+    const { type: qType } = detectQuestionType(qText);
+    const concise5MType = qType === "Numerical" || qType === "Recurrence" || qType === "Differentiate";
     if (marksNum >= 10 && flatText.length < 520) {
       issues.push("10M answer is too brief for full university marks; expand key points, steps, or examples.");
-    } else if (marksNum >= 5 && flatText.length < 320) {
-      issues.push("5M answer is shorter than the ~3/4 page exam target.");
+    } else if (marksNum >= 5 && flatText.length < (concise5MType ? 220 : 280)) {
+      issues.push("5M answer is shorter than expected; ensure essential concepts are explained accurately.");
     } else if (marksNum <= 2) {
       if (flatText.length < 55) {
         issues.push("2M Part C answer is too short/empty.");
@@ -1716,7 +1758,35 @@ window.StudySpace.AiService = (() => {
       }
     }
 
-    const { type: qType } = detectQuestionType(qText);
+    // Verify all explicit subparts ((a), (b), (c) / (i), (ii) / 1., 2.) were actually answered
+    const subparts = extractQuestionSubparts(qText);
+    if (subparts.length >= 2) {
+      const lowerAns = flatText.toLowerCase();
+      const kwPerPart = subparts.map((sp) =>
+        Array.from(
+          new Set(
+            sp.text
+              .toLowerCase()
+              .replace(/[^a-z0-9\s]/g, " ")
+              .split(/\s+/)
+              .filter((w) => w.length >= 4 && !qStop.has(w))
+          )
+        )
+      );
+      for (let si = 0; si < subparts.length; si++) {
+        const sp = subparts[si];
+        const otherWords = new Set(kwPerPart.filter((_, oi) => oi !== si).flat());
+        const uniqueKw = kwPerPart[si].filter((w) => !otherWords.has(w));
+        const checkWords = uniqueKw.length > 0 ? uniqueKw : kwPerPart[si];
+        const labelHit = lowerAns.includes(sp.label.toLowerCase());
+        const kwHit = checkWords.length === 0 || checkWords.some((kw) => lowerAns.includes(kw));
+        if (!labelHit && !kwHit) {
+          issues.push(`Subpart '${sp.label} ${sp.text.slice(0, 45)}' appears missing or unanswered; answer each subpart separately in order.`);
+          break;
+        }
+      }
+    }
+
     const hasCodeBlock = item.answerBlocks.some((b) => Boolean(b.code && b.code.trim().length > 12));
     const hasDiagramBlock = item.answerBlocks.some((b) => Boolean(b.diagram && b.diagram.trim().length > 8));
     const allPoints = item.answerBlocks.flatMap((b) => b.points || []);
@@ -1780,9 +1850,27 @@ window.StudySpace.AiService = (() => {
   }
 
   /* ============================================================================
-     MASTER PROMPT FOR QUESTION & ANSWERS (Structured Academic Markdown)
+     MASTER PROMPT FOR QUESTION & ANSWERS (Accuracy-First + Structured Markdown)
      ============================================================================ */
-  function buildMasterQaPrompt({ subjectName, moduleName, questions, syllabusTopics, codingLanguage = "C", includeCode = "No", validationFeedback = [] }) {
+  function findSourceContextForQuestion(qText, module = {}) {
+    const topics = Array.isArray(module.topics) ? module.topics : [];
+    const qLow = String(qText || "").toLowerCase();
+    const matchedTopics = topics.filter((t) => {
+      const n = String(t?.name || t || "").toLowerCase();
+      return n.length >= 4 && (qLow.includes(n) || n.split(/\s+/).some((w) => w.length >= 5 && qLow.includes(w)));
+    });
+    const ctxParts = [];
+    for (const mt of matchedTopics.slice(0, 3)) {
+      if (mt.syllabusContext) ctxParts.push(`${mt.name}: ${String(mt.syllabusContext).slice(0, 260)}`);
+      else if (mt.name) ctxParts.push(mt.name);
+    }
+    if (module.rawExcerpt) {
+      ctxParts.push(`Syllabus Excerpt: ${String(module.rawExcerpt).slice(0, 500)}`);
+    }
+    return ctxParts.join(" | ");
+  }
+
+  function buildMasterQaPrompt({ subjectName, moduleName, questions, syllabusTopics, sourceContext = "", codingLanguage = "C", includeCode = "No", validationFeedback = [] }) {
     const qObj = Array.isArray(questions) && questions.length ? questions[0] : {};
     const qText = String(qObj.question || "");
     const partStr = String(qObj.part || "Part B");
@@ -1790,6 +1878,15 @@ window.StudySpace.AiService = (() => {
     const marksStr = String(qObj.marks || officialMarksForPart(partStr));
     const marksNum = parseInt(marksStr, 10) || (partStr.toUpperCase().includes("PART C") ? 2 : 5);
     const { type: qType, needsDiagram } = detectQuestionType(qText);
+    const subparts = extractQuestionSubparts(qText);
+
+    const subpartRule =
+      subparts.length >= 2
+        ? `SUBPARTS DETECTED (${subparts.map((s) => s.label).join(", ")}):
+- Answer EACH subpart SEPARATELY under its own numbered section in this exact order:
+  ${subparts.map((s, idx) => `### ${idx + 1}. Subpart ${s.label} — ${s.text}`).join("\n  ")}
+- Do NOT merge subparts or omit any subpart.`
+        : "Read every clause of the question carefully (including multiple sentences or conditions) and answer every requirement completely in order.";
 
     const partCGuidanceByType = {
       Definition: "Give a clear formal definition followed by a brief 1–2 line explanation (plus a short example only if required).",
@@ -1814,14 +1911,14 @@ STRICT 2M PROHIBITIONS: Do NOT include long introductions, unrequested Advantage
         ? `10-MARK FORMAT (Clear, Memorizable Exam Answer):
 - Write simple academic English organized into numbered headings and inline points (1. **Heading:** 2–3 lines explanation).
 - Select ONLY sections relevant to the exact question (never repeat the same idea across Introduction, Body, and Conclusion).`
-        : `PART A / PART B — 5-MARK STANDARD (Target ~3/4 A4 Page When Topic Requires It — NEVER Add Filler):
+        : `PART A / PART B — 5-MARK STANDARD (Correctness First; ~3/4 A4 Page Guideline Only When Topic Requires It):
 - Include an introduction of ~2–3 lines ONLY when needed.
 - Include ~4–6 meaningful numbered points when the question requires them, each explained clearly in ~2–3 lines.
 - MANDATORY INLINE POINT FORMAT:
   1. **Point Heading:** Clear 2–3 line academic explanation immediately following the heading.
   2. **Second Heading:** Clear 2–3 line explanation immediately following the heading.
 - Include examples or a brief conclusion ONLY when useful or required.
-- Combine overlapping ideas and NEVER repeat the definition or explanations across separate paragraphs and heading lists.`;
+- Never add filler just to fill page length — technical correctness and exact relevance take priority over length.`;
 
     const questionSpecificGuide = {
       Definition: marksNum <= 2 ? partCGuidanceByType.Definition : "1. Clear formal definition -> 2. Concise explanation in 3–5 numbered inline points (`1. **Aspect:** explanation`) -> 3. Example only if required.",
@@ -1848,7 +1945,7 @@ STRICT 2M PROHIBITIONS: Do NOT include long introductions, unrequested Advantage
         ? `\nCRITICAL FIX REQUIRED ON THIS RETRY:\n- Fix these specific issues from the previous draft: ${validationFeedback.join("; ")}\n`
         : "";
 
-    return `You are SemesterVerse AI, an experienced university professor writing simple, accurate, easy-to-memorize B.Tech examination answers.
+    return `You are SemesterVerse AI, an experienced university professor writing accurate, verified B.Tech exam answers.
 Answer strictly ONE question in clean **Markdown** (NOT JSON).
 
 CONTEXT:
@@ -1856,27 +1953,33 @@ CONTEXT:
 - Module: ${moduleName}
 - Section / Marks: ${partStr} — ${marksStr}
 - Include Programming Code: ${allowCode ? `Yes (language: ${codingLanguage}, ONLY if explicitly requested by the question)` : "No (strictly forbid C/Java/Python code)"}
-- Module Syllabus Context: ${(syllabusTopics || []).slice(0, 12).map((t) => t.name || t).join(", ") || "N/A"}
-- Exact Original Question (${qObj.originalNumber || "Q1"}): ${qText}
+- Module Topics: ${(syllabusTopics || []).slice(0, 12).map((t) => t.name || t).join(", ") || "N/A"}
+${sourceContext ? `- Uploaded Question Bank / Syllabus Context (Primary Source): ${sourceContext}\n` : ""}- Exact Original Question (${qObj.originalNumber || "Q1"}): ${qText}
 - Detected Question Type: ${qType}
+
+QUESTION UNDERSTANDING & ACCURACY RULES (HIGHEST PRIORITY):
+1. Read the complete question carefully and identify the EXACT concept and requirement asked (do not confuse similar-looking topics as identical).
+2. ${subpartRule}
+3. Use uploaded Question Bank / Syllabus wording & terminology as the primary source. Where syllabus source is insufficient, supplement carefully using verified academic knowledge — NEVER pretend unsupported details came from the uploaded PDF, and NEVER invent facts, formulas, definitions, examples, or algorithm steps.
+4. If the question is genuinely ambiguous or missing essential data/constraints, state explicitly what information is missing or ambiguous rather than silently guessing.
+5. MOST IMPORTANT: Technical correctness, subpart completeness, and strict relevance ALWAYS take priority over answer length or formatting targets.
+6. Self-check before finishing: Does this answer address the exact question and all subparts cleanly with verified facts, zero repetition, and appropriate marks depth?
 
 MARKS STRUCTURE & LENGTH RULE:
 ${marksBlueprint}
 
 QUESTION-TYPE STRUCTURE (${qType}):
 - ${questionSpecificGuide[qType] || questionSpecificGuide.Explain}
-- Keep vocabulary simple and natural — suitable for directly memorizing and writing in university exams.
+- Keep vocabulary simple and memorizable while preserving exact technical terminology.
 - Complete answer independently (never replace with "Refer to Q1").
 - ${needsDiagram && marksNum > 2 && qType !== "Diagram" ? "Include a concept-specific ASCII `diagram` fenced block and explain its components." : "Include a diagram ONLY if required by the question — never generate generic Input -> Output boxes."}
 
-POINT-WISE & REPETITION CONTROL (MANDATORY):
-- WRONG: writing explanations in separate paragraphs and listing headings afterward, OR repeating the same definition/example across multiple sections.
-- RIGHT: Every point heading MUST have its explanation immediately inline on the same item: \`1. **Heading:** 2–3 line clear explanation.\`
-- Never invent formulas or facts if context is insufficient; rely only on verified academic principles.
+POINT-WISE & REPETITION CONTROL:
+- Every point heading MUST have its explanation immediately inline on the same item: \`1. **Heading:** explanation.\` (never separate paragraphs from a trailing list of headings).
 - Preserve exact Unicode math symbols (≤, ≥, ≠, ≈, ∑, ∏, √, ∞, ∈, ∉, ∪, ∩, α, β, θ, λ, μ, Ω, Θ, ∀, ∃, ⇒, ⇔, O(n), Θ(n), log₂ n, x², 2ⁿ).
-- Avoid generic filler sentences, forced conclusions, and irrelevant Advantages/Disadvantages/Characteristics sections.
+- Avoid generic filler, repeated definitions across sections, forced conclusions, and irrelevant sections.
 ${retryClause}
-Write the clean, structured Markdown answer starting directly with \`### 1.\`:`;
+Write the clean, verified Markdown answer starting directly with \`### 1.\`:`;
   }
 
   async function generateSingleQaQuestionWithByok({
@@ -1918,6 +2021,7 @@ Write the clean, structured Markdown answer starting directly with \`### 1.\`:`;
       });
     }
 
+    const sourceContext = findSourceContextForQuestion(question.question, module);
     const singlePrompt = buildMasterQaPrompt({
       subjectName,
       moduleName: `${module.name}${module.moduleNumber ? ` (Module ${module.moduleNumber})` : ""}`,
@@ -1932,6 +2036,7 @@ Write the clean, structured Markdown answer starting directly with \`### 1.\`:`;
         }
       ],
       syllabusTopics: module.topics || [],
+      sourceContext,
       codingLanguage,
       includeCode: allowCode,
       validationFeedback
@@ -2196,6 +2301,7 @@ Write the clean, structured Markdown answer starting directly with \`### 1.\`:`;
     invokeGeminiDirect,
     officialMarksForPart,
     assessQuestionCompleteness,
+    extractQuestionSubparts,
     detectQuestionType,
     parseMarkdownQaAnswer,
     extractMaterialsViaBackend,
