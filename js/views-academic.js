@@ -183,15 +183,29 @@ window.StudySpace.ViewsAcademic = (() => {
 
       <!-- Option A: Device Upload -->
       <div id="amPaneDevice">
-        <div class="form-group">
-          <label for="amDocTypeDevice">Document Role</label>
-          <select id="amDocTypeDevice" class="select-control">
-            <option value="auto">Auto-detect (Syllabus / Question Bank / Notes)</option>
-            <option value="syllabus">Official University Syllabus (Highest priority for modules)</option>
-            <option value="question_bank">Question Bank (Original questions &amp; marks)</option>
-            <option value="material">Study Material / Lecture Notes</option>
-            <option value="past_paper">Previous Examination Paper</option>
-          </select>
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="amDocTypeDevice">Document Role</label>
+            <select id="amDocTypeDevice" class="select-control">
+              <option value="auto">Auto-detect (Syllabus / Question Bank / Notes)</option>
+              <option value="syllabus">Official University Syllabus (Highest priority for modules)</option>
+              <option value="question_bank">Question Bank (Original questions &amp; marks)</option>
+              <option value="material">Study Material / Lecture Notes</option>
+              <option value="past_paper">Previous Examination Paper</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="amPartSelectDevice">Search &amp; Extract Parts (Optional)</label>
+            <select id="amPartSelectDevice" class="select-control">
+              <option value="All Parts">All Parts (A + B + C)</option>
+              <option value="Part A">Part A (5 Marks)</option>
+              <option value="Part B">Part B (5 Marks)</option>
+              <option value="Part C">Part C (2 Marks)</option>
+              <option value="Part A + Part B">Part A + Part B</option>
+              <option value="Part A + Part C">Part A + Part C</option>
+              <option value="Part B + Part C">Part B + Part C</option>
+            </select>
+          </div>
         </div>
         <div class="form-group">
           <label for="amMultiFiles">Select File(s) — PDF, DOCX, DOC, PPTX, PPT, TXT</label>
@@ -211,13 +225,27 @@ window.StudySpace.ViewsAcademic = (() => {
           <label for="amUrlInput">Public Study URL or PDF Link *</label>
           <input type="url" id="amUrlInput" class="input-control" placeholder="https://university.edu/syllabus.pdf or notes link" />
         </div>
-        <div class="form-group">
-          <label for="amUrlDocType">Content Type</label>
-          <select id="amUrlDocType" class="select-control">
-            <option value="url">Online Notes / Educational Article</option>
-            <option value="syllabus">Official Syllabus Link</option>
-            <option value="question_bank">Question Bank Link</option>
-          </select>
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="amUrlDocType">Content Type</label>
+            <select id="amUrlDocType" class="select-control">
+              <option value="url">Online Notes / Educational Article</option>
+              <option value="syllabus">Official Syllabus Link</option>
+              <option value="question_bank">Question Bank Link</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="amPartSelectUrl">Search &amp; Extract Parts (Optional)</label>
+            <select id="amPartSelectUrl" class="select-control">
+              <option value="All Parts">All Parts (A + B + C)</option>
+              <option value="Part A">Part A (5 Marks)</option>
+              <option value="Part B">Part B (5 Marks)</option>
+              <option value="Part C">Part C (2 Marks)</option>
+              <option value="Part A + Part B">Part A + Part B</option>
+              <option value="Part A + Part C">Part A + Part C</option>
+              <option value="Part B + Part C">Part B + Part C</option>
+            </select>
+          </div>
         </div>
         <div id="amUrlError" class="auth-alert" style="margin-bottom: 12px;"></div>
         <div style="display: flex; gap: 10px; justify-content: flex-end;">
@@ -231,7 +259,19 @@ window.StudySpace.ViewsAcademic = (() => {
         ${
           savedMaterials.length === 0
             ? `<div class="empty-state" style="padding: 20px;"><p>No saved resources yet. Upload a document or fetch a URL first.</p></div>`
-            : `<div class="compact-list" style="max-height: 240px; overflow-y: auto; margin-bottom: 14px;">
+            : `<div class="form-group" style="margin-bottom: 10px;">
+                <label for="amPartSelectSaved">Search &amp; Extract Parts (Optional)</label>
+                <select id="amPartSelectSaved" class="select-control">
+                  <option value="All Parts">All Parts (A + B + C)</option>
+                  <option value="Part A">Part A (5 Marks)</option>
+                  <option value="Part B">Part B (5 Marks)</option>
+                  <option value="Part C">Part C (2 Marks)</option>
+                  <option value="Part A + Part B">Part A + Part B</option>
+                  <option value="Part A + Part C">Part A + Part C</option>
+                  <option value="Part B + Part C">Part B + Part C</option>
+                </select>
+              </div>
+              <div class="compact-list" style="max-height: 210px; overflow-y: auto; margin-bottom: 14px;">
                 ${savedMaterials
                   .map(
                     (m, idx) => `
@@ -282,9 +322,13 @@ window.StudySpace.ViewsAcademic = (() => {
       el.textContent = msg || "";
     };
 
-    const runAnalysisAndShowReview = async (sources, newlyCreatedMaterials) => {
-      setStatus("Analyzing document structure, module boundaries, topics, and questions...");
-      const analysis = await extractMaterialsViaBackend({ sources, uid: ctx.profile.uid });
+    const runAnalysisAndShowReview = async (sources, newlyCreatedMaterials, selectedParts = "All Parts") => {
+      setStatus(
+        selectedParts && !/^All\s+Parts/i.test(selectedParts)
+          ? `Searching ${selectedParts} in document and extracting questions...`
+          : "Analyzing document structure, module boundaries, topics, and questions..."
+      );
+      const analysis = await extractMaterialsViaBackend({ sources, uid: ctx.profile.uid, selectedParts });
 
       // Release transient pageImages & large raw text buffers from temporary extraction sources immediately
       if (Array.isArray(sources)) {
@@ -348,7 +392,8 @@ window.StudySpace.ViewsAcademic = (() => {
             pageImages: parsed.pageImages || []
           });
         }
-        await runAnalysisAndShowReview(sources, newMats);
+        const selectedParts = document.getElementById("amPartSelectDevice")?.value || "All Parts";
+        await runAnalysisAndShowReview(sources, newMats, selectedParts);
       } catch (err) {
         btn.disabled = false;
         setStatus("");
@@ -419,9 +464,11 @@ window.StudySpace.ViewsAcademic = (() => {
           storedFile
         );
 
+        const selectedParts = document.getElementById("amPartSelectUrl")?.value || "All Parts";
         await runAnalysisAndShowReview(
           [{ text: extractedText, filename, docType, pageImages: [] }],
-          [matMeta]
+          [matMeta],
+          selectedParts
         );
       } catch (err) {
         btn.disabled = false;
@@ -482,7 +529,8 @@ window.StudySpace.ViewsAcademic = (() => {
           showToast("No readable text found in selected saved files. Re-upload them if stored on another browser.", "warning");
           return;
         }
-        await runAnalysisAndShowReview(sources, []);
+        const selectedParts = document.getElementById("amPartSelectSaved")?.value || "All Parts";
+        await runAnalysisAndShowReview(sources, [], selectedParts);
       } catch (err) {
         btn.disabled = false;
         setStatus("");
@@ -634,13 +682,20 @@ window.StudySpace.ViewsAcademic = (() => {
             ? `<div class="form-group" style="margin-bottom: 10px;">
                 <label for="arPartChoiceSel">Select Parts to Generate Answers For (Q&amp;A)</label>
                 <select id="arPartChoiceSel" class="select-control">
-                  <option value="All Parts">All Parts (A + B + C)</option>
-                  <option value="Part A">Part A (5 Marks)</option>
-                  <option value="Part B">Part B (5 Marks)</option>
-                  <option value="Part C">Part C (2 Marks)</option>
-                  <option value="Part A + Part B">Part A + Part B</option>
-                  <option value="Part A + Part C">Part A + Part C</option>
-                  <option value="Part B + Part C">Part B + Part C</option>
+                  ${[
+                    ["All Parts", "All Parts (A + B + C)"],
+                    ["Part A", "Part A (5 Marks)"],
+                    ["Part B", "Part B (5 Marks)"],
+                    ["Part C", "Part C (2 Marks)"],
+                    ["Part A + Part B", "Part A + Part B"],
+                    ["Part A + Part C", "Part A + Part C"],
+                    ["Part B + Part C", "Part B + Part C"]
+                  ]
+                    .map(
+                      ([val, lbl]) =>
+                        `<option value="${val}" ${(analysis.selectedParts || "All Parts") === val ? "selected" : ""}>${lbl}</option>`
+                    )
+                    .join("")}
                 </select>
               </div>`
             : ""
@@ -795,6 +850,23 @@ window.StudySpace.ViewsAcademic = (() => {
             }
           }
 
+          // Refresh extracted questions cleanly for re-uploaded modules while preserving already-generated answers
+          const existingAnsweredByModAndText = new Map();
+          const touchedModIds = new Set(Array.from(modIdByNum.values()));
+          for (const eq of s.questions || []) {
+            if (eq.subjectId === targetSub.id && touchedModIds.has(eq.moduleId) && eq.answerResult) {
+              existingAnsweredByModAndText.set(`${eq.moduleId}:${String(eq.question || "").trim().toLowerCase()}`, eq.answerResult);
+            }
+          }
+          // Replace stale un-answered extracts in matched modules so fixed/updated extractions show full question counts cleanly
+          const freshSelectedParts = analysis.selectedParts && !/^All\s+Parts/i.test(analysis.selectedParts) ? analysis.selectedParts : null;
+          s.questions = (s.questions || []).filter((eq) => {
+            if (eq.subjectId !== targetSub.id || !touchedModIds.has(eq.moduleId)) return true;
+            if (eq.answerResult) return true; // never drop existing completed answers
+            if (freshSelectedParts && !freshSelectedParts.toLowerCase().includes(String(eq.part || "").toLowerCase())) return true;
+            return false;
+          });
+
           // Preserve original question numbering and duplicate references in module
           const existingExact = new Set(
             (s.questions || [])
@@ -828,7 +900,7 @@ window.StudySpace.ViewsAcademic = (() => {
               needsReview: Boolean(q.needsReview),
               reviewReason: q.reviewReason || "",
               frequency: q.frequency || 1,
-              answerResult: null
+              answerResult: existingAnsweredByModAndText.get(exactKey) || null
             });
           }
           savedSubjectRef = targetSub;

@@ -402,7 +402,7 @@ def extract_academic_structure_fallback(sources):
     module_re = re.compile(r"^(?:module|unit|chapter)\s*[-:]?\s*([0-9ivx]+)\b[:.\-\s]*(.*)$", re.I)
     part_re = re.compile(r"^(?:PART|SECTION)\s*[-–—:.]?\s*([A-C])\b(.*)$", re.I)
     inline_part_re = re.compile(r"[\(\[]\s*Part\s*[-:]?\s*([A-C])\s*[\)\]]", re.I)
-    row_re = re.compile(r"^(?:Q\.?\s*)?(\d{1,2}(?:\s*\([a-z]\)|[a-z])?)(?:[.)]\s*|\s+)(.*)$", re.I)
+    row_re = re.compile(r"^(?:Q\.?\s*)?(\d{1,2}(?:\s*\([a-z]\)|[a-z])?)(?:[.)]\s*|\s+|$)(.*)$", re.I)
     tax_re = re.compile(r"^(?:Understand|Remember|Apply|Analyze|Evaluate|Create)\b", re.I)
     rub_re = re.compile(r"^(?:Learner\s+to\s+recal+|The\s+learner\s+|Learners\s+)", re.I)
     skip_header_re = re.compile(r"^(?:CO\s*\d+|Q\.?\s*No\.?\b|S\.?\s*No\.?\b|Question(?:s)?\s+(?:Taxonomy|BTL|CO|Marks)|Course\s+Coordinator|HOD\b|Page\s+\d+(?:\s+of\s+\d+)?$)", re.I)
@@ -449,7 +449,7 @@ def extract_academic_structure_fallback(sources):
         seen_hashes.add(sig)
 
         lines = [re.sub(r"\s+", " ", ln).strip() for ln in text.splitlines()]
-        lines = [ln for ln in lines if len(ln) > 1]
+        lines = [ln for ln in lines if len(ln) > 1 or ln.isdigit()]
 
         for ln in lines[:25]:
             if not combined_code:
@@ -653,21 +653,23 @@ def extract_academic_structure_fallback(sources):
                     continue
                 rm = row_re.match(ln)
                 rm_num = int(re.match(r"(\d+)", rm.group(1)).group(1)) if rm else 0
+                rm_rest = (rm.group(2) or "").strip() if rm else ""
+                is_standalone_num = bool(rm and not rm_rest)
                 buf_joined = " ".join(q_buf).strip()
                 expects_subitem = bool(re.search(r"(?:following|:|\bof|\bon|\bin|\bfor)\s*$", buf_joined, re.I))
-                starts_with_verb = bool(rm and rm.group(2) and re.match(r"^(?:Solve|Explain|Define|Write|Find|Calculate|Compute|Evaluate|Prove|Show|Trace|Sort|Compare|Differentiate|Distinguish|List|State|Give|Describe|Discuss|What|How|Why|When|Where|Which|Determine|Apply|Analyze|Construct|Build|Obtain|Derive|Design|Develop|Draw|Sketch|Identify|Illustrate|Mention|Name|Classify|Outline|Formulate|Interpret|Examine|Justify|Verify|Represent|If|Given|Consider|Suppose|Assume|Check|Test)\b", rm.group(2).strip(), re.I))
+                starts_with_verb = bool(rm_rest and re.match(r"^(?:Solve|Explain|Define|Write|Find|Calculate|Compute|Evaluate|Prove|Show|Trace|Sort|Compare|Differentiate|Distinguish|List|State|Give|Describe|Discuss|What|How|Why|When|Where|Which|Determine|Apply|Analyze|Construct|Build|Obtain|Derive|Design|Develop|Draw|Sketch|Identify|Illustrate|Mention|Name|Classify|Outline|Formulate|Interpret|Examine|Justify|Verify|Represent|If|Given|Consider|Suppose|Assume|Check|Test)\b", rm_rest, re.I))
                 is_seq_next = bool(rm_num > 0 and current_q_int > 0 and rm_num == current_q_int + 1)
                 is_math_or_sub = bool(collecting_q and not in_rubric and expects_subitem and rm and not starts_with_verb and not is_seq_next)
 
-                if rm and 1 <= rm_num <= 60 and not is_math_or_sub and (not collecting_q or in_rubric or is_seq_next or (rm.group(2) and rm.group(2).strip() and rm.group(2).strip()[0].isupper() and not expects_subitem)):
+                if rm and 1 <= rm_num <= 60 and not is_math_or_sub and ((not collecting_q or in_rubric or is_seq_next) if is_standalone_num else (not collecting_q or in_rubric or is_seq_next or (rm_rest and rm_rest[0].isupper() and not expects_subitem))):
                     flush_qb_q()
                     collecting_q = True
                     in_rubric = False
                     q_start_page = current_page
                     current_q_int = rm_num
                     q_num_buf = re.sub(r"\s+", "", rm.group(1))
-                    if rm.group(2):
-                        q_buf.append(rm.group(2).strip())
+                    if rm_rest:
+                        q_buf.append(rm_rest)
                     i += 1
                     continue
                 if collecting_q and not in_rubric:
@@ -914,8 +916,57 @@ def build_fallback_important_questions(payload):
     }
 
 
+def resolve_selected_parts_list(selection):
+    sel = str(selection or "All Parts").strip()
+    if not sel or re.match(r"^All\s+Parts", sel, re.I):
+        return ["Part A", "Part B", "Part C"]
+    out = []
+    if re.search(r"Part\s*A", sel, re.I):
+        out.append("Part A")
+    if re.search(r"Part\s*B", sel, re.I):
+        out.append("Part B")
+    if re.search(r"Part\s*C", sel, re.I):
+        out.append("Part C")
+    return out or ["Part A", "Part B", "Part C"]
+
+
+def filter_extracted_by_parts(result, selected_parts):
+    allowed = resolve_selected_parts_list(selected_parts)
+    if not isinstance(result, dict) or len(allowed) == 3:
+        return result
+    allowed_set = {p.upper() for p in allowed}
+    filtered_qs = [
+        q for q in (result.get("questions") or [])
+        if str(q.get("part") or "").upper() in allowed_set or q.get("partUncertain")
+    ]
+    result["questions"] = filtered_qs
+    mods = result.get("modules") or []
+    for m in mods:
+        m["questionCount"] = sum(
+            1 for q in filtered_qs if str(q.get("moduleNumber") or "") == str(m.get("moduleNumber") or "")
+        )
+    summary = result.get("analysisSummary") or {}
+    summary["totalQuestions"] = len(filtered_qs)
+    summary["partCounts"] = {
+        "Part A": sum(1 for q in filtered_qs if str(q.get("part") or "").upper() == "PART A"),
+        "Part B": sum(1 for q in filtered_qs if str(q.get("part") or "").upper() == "PART B"),
+        "Part C": sum(1 for q in filtered_qs if str(q.get("part") or "").upper() == "PART C"),
+    }
+    summary["questionsPerModule"] = [
+        {"moduleNumber": m.get("moduleNumber"), "moduleName": m.get("name"), "count": m.get("questionCount", 0)}
+        for m in mods
+    ]
+    summary["needsReviewCount"] = sum(1 for q in filtered_qs if q.get("needsReview"))
+    summary["marksConflictCount"] = sum(1 for q in filtered_qs if q.get("marksConflict"))
+    result["analysisSummary"] = summary
+    result["selectedParts"] = selected_parts
+    result["notice"] = f"Extracted { ' + '.join(allowed) }: {len(filtered_qs)} question(s) across {len(mods)} module(s)."
+    return result
+
+
 def handle_extract_material(payload):
     sources = payload.get("sources") or []
+    selected_parts = payload.get("selectedParts") or "All Parts"
     # Backwards compatibility if single text payload sent
     if not sources and (payload.get("text") or payload.get("pageImages")):
         sources = [{
@@ -998,7 +1049,7 @@ Sources:
 """
     total_chars = sum(len(s.get("text", "")) for s in sources)
     if total_chars > 24000 and not all_images:
-        return 200, extract_academic_structure_fallback(sources)
+        return 200, filter_extracted_by_parts(extract_academic_structure_fallback(sources), selected_parts)
 
     try:
         for src in sources:
@@ -1020,11 +1071,11 @@ Sources:
                         1 for q in (parsed.get("questions") or [])
                         if str(q.get("moduleNumber") or "") == str(m.get("moduleNumber") or "")
                     )
-                return 200, parsed
+                return 200, filter_extracted_by_parts(parsed, selected_parts)
     except Exception:
         pass
 
-    return 200, extract_academic_structure_fallback(sources)
+    return 200, filter_extracted_by_parts(extract_academic_structure_fallback(sources), selected_parts)
 
 
 def handle_generate_content(payload):

@@ -854,6 +854,38 @@ window.StudySpace.AiService = (() => {
     );
   }
 
+  function resolveSelectedPartsList(selection) {
+    const sel = String(selection || "All Parts").trim();
+    if (!sel || /^All\s+Parts/i.test(sel)) return ["Part A", "Part B", "Part C"];
+    const out = [];
+    if (/Part\s*A/i.test(sel)) out.push("Part A");
+    if (/Part\s*B/i.test(sel)) out.push("Part B");
+    if (/Part\s*C/i.test(sel)) out.push("Part C");
+    return out.length ? out : ["Part A", "Part B", "Part C"];
+  }
+
+  function filterAnalysisBySelectedParts(result, selectedPartsSelection) {
+    const allowed = resolveSelectedPartsList(selectedPartsSelection);
+    if (!result || allowed.length === 3) return result;
+    const allowedSet = new Set(allowed.map((p) => p.toUpperCase()));
+    const filteredQs = (result.questions || []).filter(
+      (q) => allowedSet.has(String(q.part || "").toUpperCase()) || Boolean(q.partUncertain)
+    );
+    const enriched = enrichQuestionsWithDuplicatesAndSummary(result.modules || [], filteredQs);
+    const updatedMods = (result.modules || []).map((m) => ({
+      ...m,
+      questionCount: enriched.questions.filter((q) => String(q.moduleNumber) === String(m.moduleNumber)).length
+    }));
+    return {
+      ...result,
+      modules: updatedMods,
+      questions: enriched.questions,
+      selectedParts: selectedPartsSelection,
+      analysisSummary: enriched.analysisSummary,
+      notice: `Filtered to ${allowed.join(" + ")}: ${enriched.questions.length} question(s) across ${updatedMods.length} module(s).`
+    };
+  }
+
   function extractSingleSourceClient({ text, filename, docType }) {
     if ((docType === "question_bank" || docType === "past_paper" || docType === "auto" || !docType) && isSemesterverseGeneratedPdf(text)) {
       throw new Error(`"${filename || "Uploaded PDF"}" is a previously generated SemesterVerse Answer PDF. Upload the original college Question Bank PDF.`);
@@ -861,7 +893,7 @@ window.StudySpace.AiService = (() => {
     const lines = String(text || "")
       .split(/\r?\n/)
       .map((l) => l.replace(/\s+/g, " ").trim())
-      .filter((l) => l.length > 1);
+      .filter((l) => l.length > 1 || /^\d$/.test(l));
 
     let subjectName = "";
     let subjectCode = "";
@@ -885,7 +917,7 @@ window.StudySpace.AiService = (() => {
     const modRe = /^(?:module|unit|chapter)\s*[-:]?\s*([0-9ivx]+)\b[:.\-\s]*(.*)$/i;
     const partRe = /^(?:PART|SECTION)\s*[-–—:.]?\s*([A-C])\b/i;
     const inlinePartRe = /[\(\[]\s*Part\s*[-:]?\s*([A-C])\s*[\)\]]/i;
-    const rowRe = /^(?:Q\.?\s*)?(\d{1,2}(?:\s*\([a-z]\)|[a-z])?)(?:[.)]\s*|\s+)(.*)$/i;
+    const rowRe = /^(?:Q\.?\s*)?(\d{1,2}(?:\s*\([a-z]\)|[a-z])?)(?:[.)]\s*|\s+|$)(.*)$/i;
     const taxRe = /^(?:Understand|Remember|Apply|Analyze|Evaluate|Create)\b/i;
     const rubRe = /^(?:Learner\s+to\s+recal+|The\s+learner\s+|Learners\s+)/i;
     const skipHeaderRe = /^(?:CO\s*\d+|Page\s+\d+(?:\s+of\s+\d+)?|Q\.?\s*No\.?\b|S\.?\s*No\.?\b|Question(?:s)?\s+(?:Taxonomy|BTL|CO|Marks)|Course\s+Coordinator|HOD\b)/i;
@@ -1084,26 +1116,35 @@ window.StudySpace.AiService = (() => {
         }
         const rm = ln.match(rowRe);
         const rmNum = rm ? parseInt((rm[1].match(/\d+/) || ["0"])[0], 10) : 0;
+        const rmRest = rm ? rm[2].trim() : "";
+        const isStandaloneNum = Boolean(rm && !rmRest);
         const bufJoined = qBuf.join(" ").trim();
         const expectsSub = /(?:following|:|\bof|\bon|\bin|\bfor)\s*$/i.test(bufJoined);
         const startsWithVerb = Boolean(
-          rm &&
-            rm[2] &&
+          rmRest &&
             /^(?:Solve|Explain|Define|Write|Find|Calculate|Compute|Evaluate|Prove|Show|Trace|Sort|Compare|Differentiate|Distinguish|List|State|Give|Describe|Discuss|What|How|Why|When|Where|Which|Determine|Apply|Analyze|Construct|Build|Obtain|Derive|Design|Develop|Draw|Sketch|Identify|Illustrate|Mention|Name|Classify|Outline|Formulate|Interpret|Examine|Justify|Verify|Represent|If|Given|Consider|Suppose|Assume|Check|Test)\b/i.test(
-              rm[2].trim()
+              rmRest
             )
         );
         const isSequentialNext = Boolean(rmNum > 0 && currentQInt > 0 && rmNum === currentQInt + 1);
         const isMathOrSub = Boolean(collectingQ && !inRubric && expectsSub && rm && !startsWithVerb && !isSequentialNext);
 
-        if (rm && rmNum >= 1 && rmNum <= 60 && !isMathOrSub && (!collectingQ || inRubric || isSequentialNext || (rm[2].trim() && /^[A-Z]/.test(rm[2].trim()) && !expectsSub))) {
+        if (
+          rm &&
+          rmNum >= 1 &&
+          rmNum <= 60 &&
+          !isMathOrSub &&
+          (isStandaloneNum
+            ? !collectingQ || inRubric || isSequentialNext
+            : !collectingQ || inRubric || isSequentialNext || (rmRest && /^[A-Z]/.test(rmRest) && !expectsSub))
+        ) {
           flushQ();
           collectingQ = true;
           inRubric = false;
           qStartPage = currentPage;
           currentQInt = rmNum;
           qNumBuf = rm[1].replace(/\s+/g, "");
-          if (rm[2].trim()) qBuf.push(rm[2].trim());
+          if (rmRest) qBuf.push(rmRest);
           continue;
         }
         if (collectingQ && !inRubric) qBuf.push(ln);
@@ -1892,7 +1933,7 @@ Write the complete exam-ready Markdown answer starting directly with \`### 1.\`:
   /* ============================================================================
      EXTRACTION & NON-QA GENERATION ORCHESTRATION
      ============================================================================ */
-  async function extractMaterialsViaBackend({ sources, uid }) {
+  async function extractMaterialsViaBackend({ sources, uid, selectedParts = "All Parts" }) {
     const KV = window.StudySpace.KeyVault;
     const byokKey = uid && KV ? await KV.getDecryptedGeminiKey(uid) : "";
     const cfg = getConfiguredGeminiSettings(uid);
@@ -1905,7 +1946,7 @@ Write the complete exam-ready Markdown answer starting directly with \`### 1.\`:
       try {
         const imgs = sources.flatMap((s) => s.pageImages || []).slice(0, 8);
         const combinedTxt = sources.map((s) => `=== ${s.filename} ===\n${(s.text || "").slice(0, 12000)}`).join("\n\n");
-        const prompt = `Extract complete Question Bank & syllabus structure from these pages. Official Marking Scheme: Part A = 5M, Part B = 5M, Part C = 2M. Preserve EVERY complete original question verbatim (including subquestions, continuation lines, math symbols ≤ ≥ ≠ ≈ ∑ ∏ √ ∞ ∈ ∉ ∪ ∩ α β θ λ μ Ω Θ ∀ ∃ ⇒ ⇔, recurrence relations, and numbers), originalNumber (e.g. Q1), part (Part A/B/C), marks (5M/2M), marksConflict if source marks conflict, moduleNumber, sourceRef, and pageNumber. Do NOT invent missing parts—set "needsReview": true if any question text is cut off or depends on an unreadable figure. Return ONLY valid JSON with subjectName, subjectCode, modules, questions.\n\n${combinedTxt.slice(0, 26000)}`;
+        const prompt = `Extract complete Question Bank & syllabus structure from these pages. Official Marking Scheme: Part A = 5M, Part B = 5M, Part C = 2M. Target Part Selection: ${selectedParts}. Preserve EVERY complete original question verbatim (including subquestions, continuation lines, math symbols ≤ ≥ ≠ ≈ ∑ ∏ √ ∞ ∈ ∉ ∪ ∩ α β θ λ μ Ω Θ ∀ ∃ ⇒ ⇔, recurrence relations, and numbers), originalNumber (e.g. Q1), part (Part A/B/C), marks (5M/2M), marksConflict if source marks conflict, moduleNumber, sourceRef, and pageNumber. Do NOT invent missing parts—set "needsReview": true if any question text is cut off or depends on an unreadable figure. Return ONLY valid JSON with subjectName, subjectCode, modules, questions.\n\n${combinedTxt.slice(0, 26000)}`;
         const raw = await invokeGeminiDirect({ apiKey: byokKey, model: cfg.model, promptText: prompt, imagesB64: imgs, expectJson: true, timeoutMs: cfg.timeoutMs, stream: false });
         const parsed = parseJsonFromLlm(raw);
         if (parsed && Array.isArray(parsed.modules)) {
@@ -1921,7 +1962,7 @@ Write the complete exam-ready Markdown answer starting directly with \`### 1.\`:
           parsed.questions = enriched.questions;
           parsed.analysisSummary = enriched.analysisSummary;
           parsed.extractionSource = `byok-ocr:${cfg.model}`;
-          return parsed;
+          return filterAnalysisBySelectedParts(parsed, selectedParts);
         }
       } catch {
         // Fall through to backend/client parser with review flags
@@ -1932,7 +1973,7 @@ Write the complete exam-ready Markdown answer starting directly with \`### 1.\`:
       const res = await fetch(`${apiBaseUrl()}/api/ai/extract-material`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sources })
+        body: JSON.stringify({ sources, selectedParts })
       });
       if (res.ok) {
         const data = await res.json();
@@ -1941,13 +1982,13 @@ Write the complete exam-ready Markdown answer starting directly with \`### 1.\`:
           data.questions = enriched.questions;
           data.analysisSummary = enriched.analysisSummary;
         }
-        return data;
+        return filterAnalysisBySelectedParts(data, selectedParts);
       }
     } catch {
       // Offline fallback below
     }
 
-    return clientFallbackExtractMaterials(sources);
+    return filterAnalysisBySelectedParts(clientFallbackExtractMaterials(sources), selectedParts);
   }
 
   async function generateAcademicContentViaBackend(payload) {

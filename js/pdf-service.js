@@ -233,7 +233,7 @@ window.StudySpace.PdfService = (() => {
       const rows = [];
       for (const it of items) {
         const lastRow = rows[rows.length - 1];
-        if (lastRow && Math.abs(lastRow.y - it.y) <= 4) {
+        if (lastRow && Math.abs(lastRow.y - it.y) <= 5) {
           lastRow.items.push(it);
         } else {
           rows.push({ y: it.y, items: [it] });
@@ -253,7 +253,7 @@ window.StudySpace.PdfService = (() => {
         }
 
         // Keep section headings & headers intact
-        if (/^(?:MODULE|UNIT|CHAPTER|PART\s+[A-C]|SECTION\s+[A-C]|Course\s+Title|Course\s+Code|Subject|QUESTION\s+BANK)/i.test(fullLine)) {
+        if (/^(?:MODULE|UNIT|CHAPTER|PART\s*[-–—:.]?\s*[A-C]|SECTION\s*[-–—:.]?\s*[A-C]|Course\s+Title|Course\s+Code|Subject|QUESTION\s+BANK)/i.test(fullLine)) {
           lines.push(fullLine);
           continue;
         }
