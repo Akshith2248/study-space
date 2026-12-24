@@ -475,6 +475,7 @@ def extract_academic_structure_fallback(sources):
         page_has_diagram = False
         collecting_q = False
         in_rubric = False
+        in_pre_module_meta = False
         current_q_int = 0
         q_buf = []
         q_num_buf = ""
@@ -589,6 +590,7 @@ def extract_academic_structure_fallback(sources):
             if mm:
                 flush_qb_q()
                 current_q_int = 0
+                in_pre_module_meta = False
                 mod_num = normalize_roman_or_int(mm.group(1))
                 title_part = mm.group(2).strip(" :-")
                 if not title_part and i + 1 < len(lines) and not part_re.match(lines[i + 1]) and not row_re.match(lines[i + 1]) and not rub_re.match(lines[i + 1]) and len(lines[i + 1]) < 80:
@@ -596,6 +598,25 @@ def extract_academic_structure_fallback(sources):
                     i += 1
                 current_mod = get_or_create_mod(mod_num, title_part)
                 current_mod["rawExcerpts"].append(f"[{filename} p.{current_page}] {ln}")
+                i += 1
+                continue
+
+            pm = part_re.match(ln) if is_qb else None
+            if pm:
+                flush_qb_q()
+                current_part = f"Part {pm.group(1).upper()}"
+                has_explicit_part = True
+                in_pre_module_meta = False
+                current_q_int = 0
+                i += 1
+                continue
+
+            if re.match(r"^(?:COURSE\s+(?:OBJECTIVES|OUTCOMES|STRUCTURE)|PREREQUISITES|SYLLABUS|TEXT\s+BOOKS|REFERENCE\s+BOOKS)", ln, re.I):
+                flush_qb_q()
+                in_pre_module_meta = True
+                i += 1
+                continue
+            if in_pre_module_meta:
                 i += 1
                 continue
 
@@ -618,14 +639,6 @@ def extract_academic_structure_fallback(sources):
                 diagrams.append({"moduleNumber": current_mod["moduleNumber"], "text": ln})
 
             if is_qb:
-                pm = part_re.match(ln)
-                if pm:
-                    flush_qb_q()
-                    current_part = f"Part {pm.group(1).upper()}"
-                    has_explicit_part = True
-                    current_q_int = 0
-                    i += 1
-                    continue
                 # Ignore standalone Bloom taxonomy tags & running page/table headers WITHOUT breaking multi-page question continuation!
                 if tax_re.match(ln) and len(ln.split()) <= 3:
                     i += 1
@@ -642,10 +655,11 @@ def extract_academic_structure_fallback(sources):
                 rm_num = int(re.match(r"(\d+)", rm.group(1)).group(1)) if rm else 0
                 buf_joined = " ".join(q_buf).strip()
                 expects_subitem = bool(re.search(r"(?:following|:|\bof|\bon|\bin|\bfor)\s*$", buf_joined, re.I))
-                starts_with_verb = bool(rm and rm.group(2) and re.match(r"^(?:Solve|Explain|Define|Write|Find|Calculate|Compute|Evaluate|Prove|Show|Trace|Sort|Compare|Differentiate|Distinguish|List|State|Give|Describe|Discuss)\b", rm.group(2).strip(), re.I))
-                is_math_or_sub = bool(collecting_q and not in_rubric and expects_subitem and rm and not starts_with_verb)
+                starts_with_verb = bool(rm and rm.group(2) and re.match(r"^(?:Solve|Explain|Define|Write|Find|Calculate|Compute|Evaluate|Prove|Show|Trace|Sort|Compare|Differentiate|Distinguish|List|State|Give|Describe|Discuss|What|How|Why|When|Where|Which|Determine|Apply|Analyze|Construct|Build|Obtain|Derive|Design|Develop|Draw|Sketch|Identify|Illustrate|Mention|Name|Classify|Outline|Formulate|Interpret|Examine|Justify|Verify|Represent|If|Given|Consider|Suppose|Assume|Check|Test)\b", rm.group(2).strip(), re.I))
+                is_seq_next = bool(rm_num > 0 and current_q_int > 0 and rm_num == current_q_int + 1)
+                is_math_or_sub = bool(collecting_q and not in_rubric and expects_subitem and rm and not starts_with_verb and not is_seq_next)
 
-                if rm and 1 <= rm_num <= 60 and not is_math_or_sub and (not collecting_q or in_rubric or rm_num == current_q_int + 1 or (rm.group(2) and rm.group(2).strip() and rm.group(2).strip()[0].isupper() and not expects_subitem)):
+                if rm and 1 <= rm_num <= 60 and not is_math_or_sub and (not collecting_q or in_rubric or is_seq_next or (rm.group(2) and rm.group(2).strip() and rm.group(2).strip()[0].isupper() and not expects_subitem)):
                     flush_qb_q()
                     collecting_q = True
                     in_rubric = False
@@ -982,6 +996,10 @@ Return ONLY valid JSON:
 Sources:
 {combined_text[:32000]}
 """
+    total_chars = sum(len(s.get("text", "")) for s in sources)
+    if total_chars > 24000 and not all_images:
+        return 200, extract_academic_structure_fallback(sources)
+
     try:
         for src in sources:
             if src.get("docType", "auto") in ("question_bank", "exam_paper", "auto") and is_semesterverse_generated_pdf(src.get("text") or ""):

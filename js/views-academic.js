@@ -344,6 +344,7 @@ window.StudySpace.ViewsAcademic = (() => {
             text: parsed.text,
             filename: file.name,
             docType,
+            isScanned: Boolean(parsed.isScanned),
             pageImages: parsed.pageImages || []
           });
         }
@@ -445,22 +446,32 @@ window.StudySpace.ViewsAcademic = (() => {
         for (const mid of checkedIds) {
           const mat = savedMaterials.find((x) => x.id === mid);
           if (!mat) continue;
-          let text = mat.extractedText || "";
+          let text = "";
           let pageImages = [];
-          if (!text) {
+          let isScanned = false;
+          // Always re-read full stored file blob when available (avoids truncated 8KB preview snippet)
+          try {
             const blob = await getMaterialFileBlob(mat);
             if (blob) {
               const file = new File([blob], mat.filename, { type: blob.type || "application/pdf" });
+              setStatus(`Extracting full content from ${mat.filename}...`);
               const parsed = await extractDocumentContent(file);
               text = parsed.text;
               pageImages = parsed.pageImages || [];
+              isScanned = Boolean(parsed.isScanned);
             }
+          } catch {
+            // Fall back cleanly to stored text excerpt if blob read/fetch fails
+          }
+          if (!text && mat.extractedText) {
+            text = mat.extractedText;
           }
           if (text) {
             sources.push({
               text,
               filename: mat.filename,
               docType: mat.docType || "auto",
+              isScanned,
               pageImages
             });
           }

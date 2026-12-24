@@ -201,15 +201,31 @@ window.StudySpace.PdfService = (() => {
           w: it.width || 0
         }));
 
-      // Identify right-side Taxonomy / CO / Marks metadata column X cutoff cleanly (works even on continuation pages)
-      const metaHeaderTokens = items.filter((it) =>
-        /^(?:Taxonomy|BTL|Blooms?(?:\s+Level)?|Understand|Remember|Apply|Analyze|Evaluate|Create|Course\s+Outcome|CO\s*-?\d+|Marks?)$/i.test(it.str)
+      // Identify right-side Taxonomy / CO / Marks metadata column X cutoff cleanly (handles x > 220 without false mid-question triggers)
+      const explicitColHeaders = items.filter(
+        (it) =>
+          it.x > 215 &&
+          /^(?:Taxonomy|BTL|Blooms?(?:\s+Level)?|Course\s+Outcome|CO'?s?|How\s+does|Marks?)$/i.test(it.str)
+      );
+      const bloomCoTokens = items.filter(
+        (it) =>
+          it.x > 225 &&
+          /^(?:Understand|Remember|Apply|Analyze|Evaluate|Create|BT[1-6]|L[1-6]|CO\s*-?\d+)$/i.test(it.str)
       );
       let rightMetaCutoff = null;
-      if (metaHeaderTokens.length >= 1) {
-        const rightCandidates = metaHeaderTokens.filter((it) => it.x > 260).map((it) => it.x).sort((a, b) => a - b);
-        if (rightCandidates.length >= 1) {
-          rightMetaCutoff = rightCandidates[0] - 10;
+      if (explicitColHeaders.length >= 1) {
+        const xs = explicitColHeaders.map((it) => it.x).sort((a, b) => a - b);
+        rightMetaCutoff = xs[0] - 8;
+      } else if (bloomCoTokens.length >= 2) {
+        // Confirm repeated vertical column alignment (>= 2 items at similar X on this page)
+        const sortedBs = [...bloomCoTokens].sort((a, b) => a.x - b.x);
+        for (let bi = 0; bi < sortedBs.length; bi++) {
+          const anchor = sortedBs[bi].x;
+          const clusterCount = sortedBs.filter((t) => Math.abs(t.x - anchor) <= 22).length;
+          if (clusterCount >= 2) {
+            rightMetaCutoff = anchor - 8;
+            break;
+          }
         }
       }
 
@@ -282,10 +298,11 @@ window.StudySpace.PdfService = (() => {
     }
 
     const combinedText = pageTexts.join("\n").trim();
-    const isScanned = rawBody.length < 120 || scannedPageNums.length > 0;
+    const mostlyEmptyPages = scannedPageNums.length >= Math.max(2, Math.ceil(pdf.numPages * 0.5));
+    const isScanned = rawBody.length < 300 || mostlyEmptyPages;
     const pageImages = [];
 
-    if (isScanned) {
+    if (scannedPageNums.length > 0 || rawBody.length < 300) {
       const targetPages = scannedPageNums.length ? scannedPageNums.slice(0, 8) : Array.from({ length: Math.min(pdf.numPages, 6) }, (_, i) => i + 1);
       for (const pNum of targetPages) {
         const page = await pdf.getPage(pNum);

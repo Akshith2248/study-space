@@ -903,6 +903,7 @@ window.StudySpace.AiService = (() => {
     let qNumBuf = "";
     let collectingQ = false;
     let inRubric = false;
+    let inPreModuleMeta = false;
 
     const ensureModule = (num, title) => {
       const key = normalizeRoman(num);
@@ -1021,6 +1022,7 @@ window.StudySpace.AiService = (() => {
       if (mm) {
         flushQ();
         currentQInt = 0;
+        inPreModuleMeta = false;
         currentMod = ensureModule(mm[1], mm[2]);
         continue;
       }
@@ -1030,12 +1032,21 @@ window.StudySpace.AiService = (() => {
         flushQ();
         currentPart = `Part ${pm[1].toUpperCase()}`;
         hasExplicitPart = true;
+        inPreModuleMeta = false;
         currentQInt = 0;
         continue;
       }
 
-      if (/^(?:Course\s+(?:Code|Title|Objectives|Outcomes)|Module\s+Name|TEXT\s+BOOKS|REFERENCE\s+BOOKS)/i.test(ln)) {
+      if (/^(?:COURSE\s+(?:OBJECTIVES|OUTCOMES|STRUCTURE)|PREREQUISITES|SYLLABUS|TEXT\s+BOOKS|REFERENCE\s+BOOKS)/i.test(ln)) {
         flushQ();
+        inPreModuleMeta = true;
+        continue;
+      }
+      if (/^(?:Course\s+(?:Code|Title)|Module\s+Name)/i.test(ln)) {
+        flushQ();
+        continue;
+      }
+      if (inPreModuleMeta) {
         continue;
       }
 
@@ -1078,13 +1089,14 @@ window.StudySpace.AiService = (() => {
         const startsWithVerb = Boolean(
           rm &&
             rm[2] &&
-            /^(?:Solve|Explain|Define|Write|Find|Calculate|Compute|Evaluate|Prove|Show|Trace|Sort|Compare|Differentiate|Distinguish|List|State|Give|Describe|Discuss)\b/i.test(
+            /^(?:Solve|Explain|Define|Write|Find|Calculate|Compute|Evaluate|Prove|Show|Trace|Sort|Compare|Differentiate|Distinguish|List|State|Give|Describe|Discuss|What|How|Why|When|Where|Which|Determine|Apply|Analyze|Construct|Build|Obtain|Derive|Design|Develop|Draw|Sketch|Identify|Illustrate|Mention|Name|Classify|Outline|Formulate|Interpret|Examine|Justify|Verify|Represent|If|Given|Consider|Suppose|Assume|Check|Test)\b/i.test(
               rm[2].trim()
             )
         );
-        const isMathOrSub = Boolean(collectingQ && !inRubric && expectsSub && rm && !startsWithVerb);
+        const isSequentialNext = Boolean(rmNum > 0 && currentQInt > 0 && rmNum === currentQInt + 1);
+        const isMathOrSub = Boolean(collectingQ && !inRubric && expectsSub && rm && !startsWithVerb && !isSequentialNext);
 
-        if (rm && rmNum >= 1 && rmNum <= 60 && !isMathOrSub && (!collectingQ || inRubric || rmNum === currentQInt + 1 || (rm[2].trim() && /^[A-Z]/.test(rm[2].trim()) && !expectsSub))) {
+        if (rm && rmNum >= 1 && rmNum <= 60 && !isMathOrSub && (!collectingQ || inRubric || isSequentialNext || (rm[2].trim() && /^[A-Z]/.test(rm[2].trim()) && !expectsSub))) {
           flushQ();
           collectingQ = true;
           inRubric = false;
@@ -1885,9 +1897,11 @@ Write the complete exam-ready Markdown answer starting directly with \`### 1.\`:
     const byokKey = uid && KV ? await KV.getDecryptedGeminiKey(uid) : "";
     const cfg = getConfiguredGeminiSettings(uid);
     const hasImages = sources.some((s) => (s.pageImages || []).length > 0);
+    const totalTextLen = sources.reduce((acc, s) => acc + String(s.text || "").replace(/===\s*Page\s+\d+\s*===/gi, "").trim().length, 0);
+    const needsOcrOverride = sources.some((s) => Boolean(s.isScanned)) || totalTextLen < 400;
 
-    // Run BYOK Gemini Vision OCR first when scanned/diagram pages exist and student provided a personal key
-    if (byokKey && hasImages) {
+    // Run BYOK Gemini Vision OCR ONLY when PDF is genuinely scanned/image-only (prevents 26KB char truncation on long digital PDFs)
+    if (byokKey && hasImages && needsOcrOverride) {
       try {
         const imgs = sources.flatMap((s) => s.pageImages || []).slice(0, 8);
         const combinedTxt = sources.map((s) => `=== ${s.filename} ===\n${(s.text || "").slice(0, 12000)}`).join("\n\n");
